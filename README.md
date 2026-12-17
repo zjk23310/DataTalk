@@ -4,7 +4,7 @@
 
 ## 项目状态
 
-项目处于初始化阶段，当前仓库包含范围说明、协作约定、接口草案、实验计划和模拟数据；**应用代码尚未实现**。
+项目处于原型阶段：已实现基于样例表结构的中文问题转 SQL 模块，以及有限范围的口径澄清。CSV 上传、SQL 安全校验和执行、前端尚未实现。
 
 ## 原型目标
 
@@ -19,6 +19,8 @@ DataTalk/
 ├── README.md
 ├── .gitignore
 ├── CONTRIBUTING.md
+├── datatalk/                  # 中文问题转 SQL 模块
+├── tests/                     # 模型接口和样例数据测试
 ├── data/
 │   └── sample_sales.csv       # 人工构造的模拟数据
 └── docs/
@@ -35,7 +37,43 @@ DataTalk/
 3. 使用 [模拟数据](data/sample_sales.csv) 开发首条完整流程。
 4. 按 [实验计划](docs/evaluation.md) 记录真实结果、失败原因和改进。
 
-技术方向暂定为 FastAPI、DuckDB 和 ECharts；对话流程可使用 LangGraph 或简单 Python 状态流程，最终选择以 PoC 和团队决策为准。运行方式将在应用代码实现后补充。
+## 运行 SQL 生成原型
+
+需要 Python 3.10 或以上，以及提供 OpenAI 兼容 chat completions 接口的模型服务；本模块仅使用 Python 标准库。在项目根目录创建 `.env`（可从 `.env.example` 复制），以 DeepSeek 为例，填写：
+
+```dotenv
+DATATALK_LLM_ENDPOINT=https://api.deepseek.com/chat/completions
+DATATALK_LLM_MODEL=deepseek-v4-pro
+DATATALK_LLM_API_KEY=在此填写你的密钥
+```
+
+保存后在项目根目录运行：
+
+```powershell
+python -m datatalk '各商品类别的销售总额是多少？'
+```
+
+如果问题未说明销售额的订单状态，程序会询问“仅已完成订单”还是“全部订单”，输入选项编号并回车后才调用模型。对于含糊的“销量”，还会询问按销售数量还是销售金额。例如：
+
+```powershell
+python -m datatalk '哪个商品销量最高？'
+```
+
+当前澄清使用针对样例销售表字段的规则，只覆盖常见的销量指标和销售额/销量订单状态口径，不能保证识别所有歧义。已确认口径随原问题和字段信息发给模型；生成 SQL 是否真正遵守口径仍需检查。
+
+程序自动读取项目根目录的 `.env`。支持空行、`#` 开头的注释及简单的 `KEY=value`（值可用一对单引号或双引号包住）；不支持变量展开和行尾注释。`.env` 中的值优先于同名环境变量；未在文件中定义的配置才从环境变量读取。完整请求地址由所选服务商提供；非本机地址要求 HTTPS。`.env` 已加入 Git 忽略规则，请勿提交真实密钥。
+
+样例结构固定映射到表 `sales`，字段与 `data/sample_sales.csv` 对应；程序只发送问题、表名和字段名及类型，**不会读取 CSV 或向模型发送数据行**。字段类型为手动设定，联调时需由 B 的解析模块提供，并确保实际表名一致。问题和字段名本身也可能含敏感信息。
+
+联调应调用 `datatalk.clarification.process_question(question, schema, answers=..., endpoint=..., model=..., api_key=...)`：无澄清时返回 `status=sql_generated` 与 SQL；需澄清时返回 `status=clarification_required`、问题 `id`、`question` 和选项字典。调用方保留同一原问题和表结构，将用户选择以 `{id: 选项键}` 加入 `answers` 后再次调用，直到生成 SQL。无效选择或模型错误抛出 `GenerationError`。底层 `generate_sql` 仅生成 SQL，不自动澄清。生成的 SQL 必须由 B 的模块进行安全检查和执行；失败后修复属于后续工作。
+
+离线验证（使用本地模拟模型响应，不验证真实模型效果）：
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+技术方向暂定为 FastAPI、DuckDB 和 ECharts；对话流程可使用 LangGraph 或简单 Python 状态流程，最终选择以 PoC 和团队决策为准。
 
 ## 作业交付提醒
 

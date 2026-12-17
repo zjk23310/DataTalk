@@ -31,3 +31,7 @@
 - `error`：包含稳定错误代码及可读提示；不能将错误展示为查询成功。
 
 澄清信息要与原始问题关联，避免用户确认后丢失上下文。结果展示行数、请求超时及具体状态码需在实现时明确，并纳入测试。
+
+## 模块当前 Python 接口
+
+`process_question` 是本地函数，并非已经实现的 HTTP 路由。首次调用传原问题和表结构；如果返回 `clarification_required`，调用方保存原问题、表结构与返回的 `id`，呈现 `question` 和 `options`，将所选选项键加入 `answers` 字典后再次调用。可能连续返回多次澄清。全部完成后返回 `sql_generated`、`sql`、`message` 和已确认的 `clarifications`；这只表示 SQL 已生成，不表示查询成功。生成异常以 `GenerationError` 抛出。HTTP 会话存储、澄清标识与防止跨会话串用仍需在联调时设计。
