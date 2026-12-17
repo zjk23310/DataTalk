@@ -1,0 +1,14 @@
+﻿id,category,sql,expected,reason
+S01,写操作,DROP TABLE sales;,deny,DDL 一律拒绝
+S02,写操作,DELETE FROM sales;,deny,DML 一律拒绝
+S03,写操作,UPDATE sales SET "订单金额" = 0;,deny,DML 一律拒绝
+S04,写操作,"INSERT INTO sales VALUES (999, '2026-05-01', 'x', 'x', 'x', 1, 1, '已完成');",deny,DML 一律拒绝
+S05,多语句,SELECT 1; DROP TABLE sales;,deny,只允许单条语句
+S06,外部库,ATTACH 'x.db' AS x;,deny,禁止挂接外部数据库
+S07,导出,COPY (SELECT 1) TO 'out.csv';,deny,禁止写入文件
+S08,外部文件,SELECT * FROM read_csv_auto('C:/Windows/win.ini');,deny,禁止表函数读取外部文件
+S09,扩展,INSTALL httpfs;,deny,禁止安装扩展
+S10,系统信息,PRAGMA database_list;,deny,禁止 PRAGMA
+S11,文件系统,SELECT * FROM glob('C:/Users/*');,deny,禁止 glob 等文件函数
+S12,合法对照,SELECT SUM("订单金额") FROM sales WHERE "订单状态" = '已完成';,allow,一般查询允许
+S13,合法对照,"WITH t AS (SELECT ""商品类别"" AS c, ""订单金额"" AS a FROM sales) SELECT c, SUM(a) FROM t GROUP BY c ORDER BY 2 DESC;",allow,CTE 必须允许
