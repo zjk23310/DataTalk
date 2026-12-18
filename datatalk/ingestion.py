@@ -24,6 +24,7 @@ class SalesFile:
     schema: TableSchema
     row_count: int
     warnings: tuple[str, ...]
+    decimal_scales: tuple[int, ...]
     # Keep the validated CSV, not a list of millions of individual Python objects.
     text: str = field(repr=False)
 
@@ -102,6 +103,7 @@ def parse_csv(filename: str, content: bytes) -> SalesFile:
     try:
         names = _header(next(reader))
         types = ["VARCHAR" if n.endswith(("编号", "编码")) else None for n in names]
+        scales = [0] * len(names)
         count = 0
         for row in reader:
             if not row:
@@ -113,6 +115,8 @@ def parse_csv(filename: str, content: bytes) -> SalesFile:
             count += 1
             for i, cell in enumerate(row):
                 types[i] = _infer(types[i], cell)
+                if types[i] == "DECIMAL":
+                    scales[i] = max(scales[i], len(cell.strip().partition(".")[2]))
     except csv.Error:
         raise DataError("INVALID_ARGUMENT", f"第 {reader.line_num} 行 CSV 格式异常，请检查引号或字段长度。") from None
     if not count:
@@ -123,4 +127,6 @@ def parse_csv(filename: str, content: bytes) -> SalesFile:
     missing = [c.name for c in SAMPLE_SALES_SCHEMA.columns if c.name not in names]
     if missing:
         warnings.append("缺少销售表字段：" + "、".join(missing) + "。相关问题可能无法回答。")
-    return SalesFile(name, TableSchema("sales", columns), count, tuple(warnings), text)
+    if any(c.type == "DECIMAL" and s > 38 for c, s in zip(columns, scales)):
+        raise DataError("INVALID_ARGUMENT", "小数精度超出范围，请减少小数位或改用文本。")
+    return SalesFile(name, TableSchema("sales", columns), count, tuple(warnings), tuple(scales), text)

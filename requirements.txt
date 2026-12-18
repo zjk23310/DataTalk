@@ -3,5 +3,8 @@ uvicorn==0.46.0
 python-multipart==0.0.26
 pydantic==2.13.3
 starlette==1.0.0
-# FastAPI TestClient
+duckdb==2.0.1
+sqlglot==30.41.0
+# Tests
 httpx==0.28.1
+pytest==9.2.0
