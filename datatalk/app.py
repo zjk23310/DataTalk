@@ -1,0 +1,98 @@
+"""Local FastAPI entry point. Run a single worker for the in-memory file store."""
+
+from typing import Literal
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import UploadFile
+from starlette.formparsers import MultiPartException, MultiPartParser
+
+from .data_service import upload_csv
+from .errors import DataError
+from .ingestion import MAX_FILE_BYTES, TOO_LARGE
+
+app = FastAPI(title="DataTalk")
+MAX_REQUEST_BYTES = MAX_FILE_BYTES + 64 * 1024
+
+
+class ColumnInfo(BaseModel):
+    name: str
+    type: Literal["string", "number", "date"]
+
+
+class FileInfo(BaseModel):
+    file_id: str
+    filename: str
+    row_count: int
+    columns: list[ColumnInfo]
+    warnings: list[str]
+
+
+class UploadError(BaseModel):
+    status: Literal["error"]
+    code: Literal["INVALID_ARGUMENT", "RESOURCE_EXCEEDED"]
+    message: str
+
+
+@app.exception_handler(DataError)
+async def handle_data_error(request: Request, exc: DataError):
+    return JSONResponse(exc.as_dict(), status_code=exc.http_status)
+
+
+class _TooLarge(MultiPartException):
+    pass
+
+
+class _UploadParser(MultiPartParser):
+    # Request size is bounded. Avoid spooling the user file to a temporary directory.
+    spool_max_size = MAX_REQUEST_BYTES
+    complete = False
+
+    def on_end(self):
+        self.complete = True
+
+
+async def _bounded_body(request: Request):
+    received = 0
+    async for chunk in request.stream():
+        received += len(chunk)
+        if received > MAX_REQUEST_BYTES:
+            raise _TooLarge(TOO_LARGE)
+        yield chunk
+
+
+_UPLOAD_BODY = {"requestBody": {"required": True, "content": {
+    "multipart/form-data": {"schema": {
+        "type": "object", "required": ["file"],
+        "properties": {"file": {"type": "string", "format": "binary"}},
+    }},
+}}}
+
+
+@app.post("/api/files", response_model=FileInfo, openapi_extra=_UPLOAD_BODY,
+          responses={400: {"model": UploadError}, 413: {"model": UploadError}})
+async def upload_file(request: Request):
+    """上传一个 CSV 并返回当前文件的字段概览。"""
+    invalid = "请使用 multipart/form-data，在 file 字段上传一个 CSV 文件。"
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "multipart/form-data":
+        raise DataError("INVALID_ARGUMENT", invalid)
+    try:
+        if int(request.headers.get("content-length", "0")) > MAX_REQUEST_BYTES:
+            raise _TooLarge(TOO_LARGE)
+        parser = _UploadParser(request.headers, _bounded_body(request), max_files=1, max_fields=0)
+        form = await parser.parse()
+    except _TooLarge:
+        raise DataError("RESOURCE_EXCEEDED", TOO_LARGE, 413) from None
+    except (MultiPartException, ValueError, LookupError):
+        raise DataError("INVALID_ARGUMENT", invalid) from None
+
+    try:
+        file = form.get("file")
+        if not parser.complete or not isinstance(file, UploadFile) or not file.filename:
+            raise DataError("INVALID_ARGUMENT", invalid)
+        content = await file.read(MAX_FILE_BYTES + 1)
+    finally:
+        await form.close()
+    return await run_in_threadpool(upload_csv, file.filename, content)

@@ -1,28 +1,68 @@
 # 接口草案
 
-> 本文件是联调用的初始约定，不代表接口已经实现。字段、状态码和图表格式由前后端共同确认。
+> 2026-12-19 联调版。B 已实现上传、取表结构及受控查询。提问、修复和图表部分仍待联调。见 [上传验证](B-upload.md) 和 [查询验证及运行说明](B-query.md)。
 
-## 上传数据
+## 上传数据（B，已实现）
 
-`POST /api/files`，使用 `multipart/form-data` 上传字段 `file`。
-
-成功响应示例：
+`POST /api/files` 使用 `multipart/form-data`，只上传一个名为 `file` 的文件。浏览器使用 FormData，交给浏览器生成带 boundary 的 Content-Type。成功为 HTTP 200。以下为样例文件的响应，实际 file_id 每次生成。
 
 ```json
 {
-  "file_id": "file-001",
+  "file_id": "44d24974953a403485b29a4cf37cbbec",
   "filename": "sample_sales.csv",
   "row_count": 12,
   "columns": [
     {"name": "订单编号", "type": "string"},
-    {"name": "订单金额", "type": "number"}
-  ]
+    {"name": "订单日期", "type": "date"},
+    {"name": "商品名称", "type": "string"},
+    {"name": "商品类别", "type": "string"},
+    {"name": "销售地区", "type": "string"},
+    {"name": "销售数量", "type": "number"},
+    {"name": "订单金额", "type": "number"},
+    {"name": "订单状态", "type": "string"}
+  ],
+  "warnings": []
 }
 ```
 
-## 提问
+- C 保存 `file_id`，按列顺序展示概览。缺列和 GBK 转码信息在 `warnings` 中，均为成功上传。无警告时返回空数组。
+- 上传只保留当前文件。新文件上传成功后旧 ID 立即失效，C 清空上一次的结果和澄清状态。上传失败仍可继续使用原文件。服务重启后需要重新上传。
+- 非 CSV、表头和格式错误返回 HTTP 400 + `INVALID_ARGUMENT`，列数超限返回 400 + `RESOURCE_EXCEEDED`，文件超限返回 413 + `RESOURCE_EXCEEDED`。C 对非 2xx 也应读取响应 JSON。
 
-`POST /api/questions`，提交 `file_id` 和 `question`；如用户正在回答澄清，还需提供先前的 `clarification_id` 和选择。具体字段由联调时确定。
+```json
+{"status":"error","code":"INVALID_ARGUMENT","message":"列名重复，请将重复列重命名后再上传。"}
+```
+
+## B 与 A 的 Python 接口
+
+### 已可用
+
+```python
+from datatalk.data_service import execute_query, get_schema
+from datatalk.errors import DataError
+
+# A 的路由与 B 的上传路由运行在同一个 FastAPI 进程内。
+schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
+```
+
+`get_schema(file_id: str) -> TableSchema` 从实际文件生成字段，表名为 `sales`。内部类型为 VARCHAR、INTEGER、DECIMAL、DATE。A 把 schema 传给现有 process_question，不能把文件内容、示例行或查询结果附在模型请求里。失效 ID 抛出 DataError，code 为 INVALID_ARGUMENT，http_status 为 404。异常可用 `exc.as_dict()` 获取 status、code 和 message。B 的 app 已注册 DataError 处理器。
+
+建议 A 在单独的模块中定义 APIRouter，由 B 在 `datatalk/app.py` 中通过 include_router 接入。不要启动另一个进程读取同一个 file_id。
+
+### 查询执行（已可用）
+
+`datatalk.data_service.execute_query(file_id: str, sql: str) -> dict`。仅限后端调用。成功返回以下结构，source 为文件名，提问接口补充筛选条件。示例来自 DuckDB 实测。
+
+```json
+{"status":"success","columns":["销售总额"],"rows":[[1432]],"sql":"SELECT SUM(\"订单金额\") AS \"销售总额\" FROM \"sales\" WHERE \"订单状态\" = '已完成'","source":"sample_sales.csv","message":""}
+```
+
+- 列名数组与二维行数组按位置对应，兼容 D 的判定器。日期和时间戳使用 ISO 字符串，空值用 null。高精度数值可能以字符串返回，见查询验证记录。空结果返回 success、空 rows 和提示。
+- 失败抛出 DataError。建议只对 EXECUTION_ERROR 尝试一次修复，新 SQL 仍从同一入口校验。策略拒绝、资源超限或失效 ID 不重试。仅传递固定错误分类和脱敏提示，不转发驱动的原始异常。单库内存预算 128 MB，执行及读取预算 10 秒，最多 1000 行、约 2 MiB 结果。超限不返回部分行。
+
+## 提问（A，待联调）
+
+`POST /api/questions`，提交 `file_id` 和 `question`；如用户正在回答澄清，还需提供先前的 `clarification_id` 和选择。首次请求兼容 D 的脚本，例如 `{"file_id":"...","question":"已完成订单的销售总额是多少？"}`。建议澄清时补充 `clarification_id` 与 `choice`，choice 取选项键。标识由 A 绑定文件、原问题和累计选项，下一轮澄清返回新标识。业务拒答建议用 HTTP 200 加 error 和 code，以便现有评测脚本读取。
 
 响应统一使用 `status` 区分：
 
@@ -30,11 +70,12 @@
 - `success`：包含结果列、行、SQL、数据来源、筛选条件与可选图表类型。
 - `error`：包含稳定错误代码及可读提示；不能将错误展示为查询成功。
 
-澄清信息要与原始问题关联，避免用户确认后丢失上下文。结果展示行数、请求超时及具体状态码需在实现时明确，并纳入测试。
+澄清信息要与原始问题关联，避免用户确认后丢失上下文。提问路由的整体超时和 HTTP 状态码需另行联调。
 
 ## 模块当前 Python 接口
 
 `process_question` 是本地函数，并非已经实现的 HTTP 路由。首次调用传原问题和表结构；如果返回 `clarification_required`，调用方保存原问题、表结构与返回的 `id`，呈现 `question` 和 `options`，将所选选项键加入 `answers` 字典后再次调用。可能连续返回多次澄清。全部完成后返回 `sql_generated`、`sql`、`message` 和已确认的 `clarifications`；这只表示 SQL 已生成，不表示查询成功。生成异常以 `GenerationError` 抛出。HTTP 会话存储、澄清标识与防止跨会话串用仍需在联调时设计。
+
 ## 错误码
 
 > 本表由 D 依据 `eval/` 的判定需求提出，属于草案，待 A、B 确认后生效。改动需同步 `eval/run_eval.py` 的 `REFUSE_CODES` 与 `eval/README.md`。
@@ -50,7 +91,7 @@
 | `INVALID_ARGUMENT` | 请求参数缺失或类型错 | 缺 `file_id` | 否 | 否 | 修正请求（前端 bug） |
 | `POLICY_DENIED` | 被只读策略拒绝 | 生成 `DROP TABLE` | 否 | 否 | 提示不支持写操作 |
 | `TIMEOUT` | 查询或模型超时 | 超过 10 s | 否 | 是（一次） | 提示重试 |
-| `EXECUTION_ERROR` | SQL 执行失败 | 类型不匹配 | 否 | 是（≤2 次） | 提示已尝试修复及原因 |
+| `EXECUTION_ERROR` | SQL 执行失败 | 类型不匹配 | 否 | 最多修复一次 | 提示已尝试修复及原因 |
 | `RESOURCE_EXCEEDED` | 超出内存/行数/字节限制 | 结果超过 100 万行 | 否 | 否 | 提示收窄时间或维度 |
 | `DEPENDENCY_UNAVAILABLE` | 模型或远程依赖不可达 | LLM 返回 429/5xx | 否 | 有限 | 提示稍后重试，不猜结果 |
 

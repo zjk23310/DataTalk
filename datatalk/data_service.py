@@ -1,0 +1,57 @@
+"""Single-user, single-process data interface for the question handler."""
+
+from dataclasses import dataclass
+from threading import Lock
+from uuid import uuid4
+
+import duckdb
+
+from .database import open_database, query
+from .errors import DataError
+from .ingestion import parse_csv
+from .sql_generator import TableSchema
+
+
+@dataclass(frozen=True)
+class _Dataset:
+    file_id: str
+    filename: str
+    schema: TableSchema
+    db: duckdb.DuckDBPyConnection
+
+
+_lock = Lock()
+_current: _Dataset | None = None
+
+
+def upload_csv(filename: str, content: bytes) -> dict:
+    """Publish only a fully validated file. A failed upload leaves the old file usable."""
+    global _current
+    with _lock:
+        data = parse_csv(filename, content)
+        file_id = uuid4().hex
+        db = open_database(data)
+        if _current:
+            _current.db.close()
+        _current = _Dataset(file_id, data.filename, data.schema, db)
+    return data.metadata(file_id)
+
+
+def _get_file(file_id: str) -> _Dataset:
+    """Caller holds _lock for the lifetime of the database operation."""
+    if _current is None or _current.file_id != file_id:
+        raise DataError("INVALID_ARGUMENT", "文件不存在或已失效，请重新上传。", 404)
+    return _current
+
+
+def get_schema(file_id: str) -> TableSchema:
+    """Only schema metadata belongs in A's model request."""
+    with _lock:
+        return _get_file(file_id).schema
+
+
+def execute_query(file_id: str, sql: str) -> dict:
+    """Execute a model proposal or repair through exactly the same policy."""
+    with _lock:
+        data = _get_file(file_id)
+        return query(data.db, sql, data.filename)
