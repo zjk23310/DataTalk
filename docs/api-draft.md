@@ -1,6 +1,6 @@
 # 接口草案
 
-> 2026-12-19 联调版。B 已在本地分支实现上传和取表结构。提问、查询执行、修复和图表部分仍待实现或确认。启动与实测见 [B 模块运行和验证记录](B-upload.md)。
+> 2026-12-19 联调版。B 已实现上传、取表结构及受控查询。提问、修复和图表部分仍待联调。见 [上传验证](B-upload.md) 和 [查询验证及运行说明](B-query.md)。
 
 ## 上传数据（B，已实现）
 
@@ -38,7 +38,7 @@
 ### 已可用
 
 ```python
-from datatalk.data_service import get_schema
+from datatalk.data_service import execute_query, get_schema
 from datatalk.errors import DataError
 
 # A 的路由与 B 的上传路由运行在同一个 FastAPI 进程内。
@@ -49,16 +49,16 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 
 建议 A 在单独的模块中定义 APIRouter，由 B 在 `datatalk/app.py` 中通过 include_router 接入。不要启动另一个进程读取同一个 file_id。
 
-### 待实现，供 A 先写调用方
+### 查询执行（已可用）
 
-`datatalk.data_service.execute_query(file_id: str, sql: str) -> dict`。仅限后端调用。建议成功返回如下结构，数据来源和筛选条件由提问接口汇总。示例为预期格式，尚未执行 DuckDB。
+`datatalk.data_service.execute_query(file_id: str, sql: str) -> dict`。仅限后端调用。成功返回以下结构，source 为文件名，提问接口补充筛选条件。示例来自 DuckDB 实测。
 
 ```json
-{"status":"success","columns":["销售总额"],"rows":[[1432]],"sql":"SELECT SUM(订单金额) AS 销售总额 FROM sales WHERE 订单状态 = '已完成'","source":"sample_sales.csv","message":""}
+{"status":"success","columns":["销售总额"],"rows":[[1432]],"sql":"SELECT SUM(\"订单金额\") AS \"销售总额\" FROM \"sales\" WHERE \"订单状态\" = '已完成'","source":"sample_sales.csv","message":""}
 ```
 
-- 列名数组与二维行数组按位置对应，兼容 D 的判定器。日期用 ISO 字符串，空值用 null。空结果返回 success、空 rows 和提示。
-- 失败抛出 DataError。建议只对 EXECUTION_ERROR 尝试一次修复，新 SQL 仍从同一入口校验。策略拒绝、资源超限或失效 ID 不重试。仅传递固定错误分类和脱敏提示，不转发驱动的原始异常。查询行数、内存和超时值待执行模块确定。
+- 列名数组与二维行数组按位置对应，兼容 D 的判定器。日期和时间戳使用 ISO 字符串，空值用 null。高精度数值可能以字符串返回，见查询验证记录。空结果返回 success、空 rows 和提示。
+- 失败抛出 DataError。建议只对 EXECUTION_ERROR 尝试一次修复，新 SQL 仍从同一入口校验。策略拒绝、资源超限或失效 ID 不重试。仅传递固定错误分类和脱敏提示，不转发驱动的原始异常。单库内存预算 128 MB，执行及读取预算 10 秒，最多 1000 行、约 2 MiB 结果。超限不返回部分行。
 
 ## 提问（A，待联调）
 
@@ -70,7 +70,7 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 - `success`：包含结果列、行、SQL、数据来源、筛选条件与可选图表类型。
 - `error`：包含稳定错误代码及可读提示；不能将错误展示为查询成功。
 
-澄清信息要与原始问题关联，避免用户确认后丢失上下文。结果展示行数、请求超时及具体状态码需在实现时明确，并纳入测试。
+澄清信息要与原始问题关联，避免用户确认后丢失上下文。提问路由的整体超时和 HTTP 状态码需另行联调。
 
 ## 模块当前 Python 接口
 
