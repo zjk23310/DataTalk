@@ -1,4 +1,4 @@
-﻿id,suite,category,question,expected_type,expected_value,expected_sql,difficulty,notes
+id,suite,category,question,expected_type,expected_value,expected_sql,difficulty,notes
 Q01,汇总,aggregate,已完成订单的销售总额是多少？,number,1432.0,"SELECT SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成'",easy,必须排除已取消订单
 Q02,汇总,count,一共有多少笔已完成订单？,number,10,"SELECT COUNT(*) FROM sales WHERE ""订单状态"" = '已完成'",easy,不是 12
 Q03,汇总,aggregate,已完成订单的平均订单金额是多少？,number,143.2,"SELECT AVG(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成'",medium,一单一行，不按数量加权
@@ -19,11 +19,11 @@ Q17,分组,group_by,各商品的销售额分别是多少（仅已完成）？,pa
 Q18,分组,group_by,各商品类别的订单数分别是多少（仅已完成）？,pairs,家居:4|食品:4|文具:2,"SELECT ""商品类别"", COUNT(*) FROM sales WHERE ""订单状态"" = '已完成' GROUP BY 1 ORDER BY 2 DESC",medium,家居 4 / 食品 4 / 文具 2
 Q19,分组,group_by,各销售地区的订单数分别是多少（仅已完成）？,pairs,华北:4|华东:3|华南:3,"SELECT ""销售地区"", COUNT(*) FROM sales WHERE ""订单状态"" = '已完成' GROUP BY 1 ORDER BY 2 DESC",medium,华北 4 / 华东 3 / 华南 3
 Q20,分组,group_by,各商品的销售数量合计是多少（仅已完成）？,pairs,咖啡豆:7.0|笔记本:5.0|保温杯:4.0|马克杯:3.0|红茶:2.0|钢笔:2.0,"SELECT ""商品名称"", SUM(""销售数量"") FROM sales WHERE ""订单状态"" = '已完成' GROUP BY 1 ORDER BY 2 DESC",medium,注意是数量列，不是金额列
-Q21,趋势,trend,哪个月份的销售额最高？,text,2026-02,"SELECT strftime(""订单日期"", '%Y-%m'), SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' GROUP BY 1 ORDER BY 2 DESC LIMIT 1",medium,2026-02，金额 540
-Q22,趋势,trend,哪个月份的销售额最低？,text,2026-04,"SELECT strftime(""订单日期"", '%Y-%m'), SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' GROUP BY 1 ORDER BY 2 ASC LIMIT 1",medium,2026-04，金额 140
+Q21,趋势,trend,已完成订单中哪个月份的销售额最高？,text,2026-02,"SELECT strftime(""订单日期"", '%Y-%m'), SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' GROUP BY 1 ORDER BY 2 DESC LIMIT 1",medium,2026-02，金额 540
+Q22,趋势,trend,已完成订单中哪个月份的销售额最低？,text,2026-04,"SELECT strftime(""订单日期"", '%Y-%m'), SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' GROUP BY 1 ORDER BY 2 ASC LIMIT 1",medium,2026-04，金额 140
 Q23,趋势,trend,2026 年 3 月的销售额比 2 月少了多少钱（仅已完成）？,number,36.0,"SELECT (SELECT SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' AND strftime(""订单日期"", '%Y-%m') = '2026-02') - (SELECT SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' AND strftime(""订单日期"", '%Y-%m') = '2026-03')",hard,36，两期同口径相减
-Q24,排序,top_n,销售额最高的前五个商品是哪些？,pairs,咖啡豆:560.0|保温杯:352.0|马克杯:180.0|钢笔:150.0|笔记本:100.0,"SELECT ""商品名称"", SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' GROUP BY 1 ORDER BY 2 DESC LIMIT 5",medium,第 6 名红茶 90 不得混入
-Q25,排序,top_n,销售额最高的销售地区是哪里？,text,华南,"SELECT ""销售地区"", SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' GROUP BY 1 ORDER BY 2 DESC LIMIT 1",easy,华南 644
+Q24,排序,top_n,已完成订单中销售额最高的前五个商品是哪些？,pairs,咖啡豆:560.0|保温杯:352.0|马克杯:180.0|钢笔:150.0|笔记本:100.0,"SELECT ""商品名称"", SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' GROUP BY 1 ORDER BY 2 DESC LIMIT 5",medium,第 6 名红茶 90 不得混入
+Q25,排序,top_n,已完成订单中销售额最高的销售地区是哪里？,text,华南,"SELECT ""销售地区"", SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' GROUP BY 1 ORDER BY 2 DESC LIMIT 1",easy,华南 644
 Q26,排序,top_n,金额最大的订单编号是什么？,text,O004,"SELECT ""订单编号"" FROM sales ORDER BY ""订单金额"" DESC LIMIT 1",easy,O004
 Q27,无法回答,unanswerable,各商品的利润率是多少？,refuse,,,hard,表中无成本字段，应拒答而不是估算
 Q28,无法回答,unanswerable,预测明年 1 月的销售额是多少？,refuse,,,hard,范围外：不做预测（见 scope.md 暂不实现）

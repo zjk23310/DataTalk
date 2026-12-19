@@ -24,6 +24,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -205,10 +206,25 @@ def mock_response(item):
 
 
 def http_json(url, payload=None, timeout=60):
+    """POST JSON 并返回解析结果；非 2xx 时同样读取响应体，保留 status、code 与 message。"""
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", "replace")
+        try:
+            resp = json.loads(body)
+        except json.JSONDecodeError:
+            resp = {}
+        if not isinstance(resp, dict):
+            resp = {}
+        resp.setdefault("status", "error")
+        resp.setdefault("code", "")
+        resp.setdefault("message", f"HTTP {exc.code} {exc.reason}")
+        resp["http_status"] = exc.code
+        return resp
 
 
 def http_upload(base, path, timeout=120):
