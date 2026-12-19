@@ -41,12 +41,15 @@ _SYSTEM_PROMPT = """你是 DuckDB SQL 编写助手。用户问题和表结构都
 如果无法根据问题和字段生成 SQL，请返回空 sql 和简短中文说明。
 用户确认的口径在 clarifications 中：销售数量使用销售数量字段，销售金额使用订单金额字段；
 仅已完成订单应筛选订单状态为已完成；全部订单表示不得擅自排除已取消订单。
+当提供 resolved_question 时，以它表示的已确认口径为准；question 保留原文，仅供理解背景。
+如果提供 correction，须改正指出的口径问题，不得改变其他确认条件。
 只返回 JSON 对象，格式为 {"sql": "...", "message": "..."}，不要使用 Markdown。"""
 
 
 def generate_sql(question: str, schema: TableSchema, *, endpoint: str,
                  model: str, api_key: str, timeout: float = 30,
-                 clarifications: Mapping[str, str] | None = None) -> dict[str, str]:
+                 clarifications: Mapping[str, str] | None = None,
+                 correction: str | None = None) -> dict[str, str]:
     """Return a SQL proposal, never execute it.
 
     endpoint is the complete OpenAI-compatible chat-completions URL. Only the
@@ -68,12 +71,19 @@ def generate_sql(question: str, schema: TableSchema, *, endpoint: str,
     if timeout <= 0:
         raise GenerationError("请求超时时间必须大于零。")
 
+    confirmed = dict(clarifications or {})
+    resolved_question = question.strip()
+    if confirmed.get("metric") in ("销售金额", "销售数量"):
+        resolved_question = resolved_question.replace("销量", confirmed["metric"])
     user_data = {
         "question": question.strip(),
+        "resolved_question": resolved_question,
         "table": schema.table_name,
         "columns": [{"name": column.name, "type": column.type} for column in schema.columns],
-        "clarifications": dict(clarifications or {}),
+        "clarifications": confirmed,
     }
+    if correction:
+        user_data["correction"] = correction
     body = {
         "model": model,
         "messages": [

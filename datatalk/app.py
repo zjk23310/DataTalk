@@ -12,8 +12,10 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 from .data_service import upload_csv
 from .errors import DataError
 from .ingestion import MAX_FILE_BYTES, TOO_LARGE
+from .question_api import router as question_router
 
 app = FastAPI(title="DataTalk")
+app.include_router(question_router)
 MAX_REQUEST_BYTES = MAX_FILE_BYTES + 64 * 1024
 
 
