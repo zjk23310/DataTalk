@@ -1,0 +1,82 @@
+{
+  "time": "2026-12-19 23:09:04",
+  "mode": "http",
+  "suite": "questions",
+  "commit": "4795949",
+  "base_url": "http://127.0.0.1:8000",
+  "data_sha1": "d366ec54191d",
+  "model": "(未设置)",
+  "python": "3.11.9",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "total": 5,
+  "results": [
+    {
+      "id": "Q01",
+      "question": "已完成订单的销售总额是多少？",
+      "expected": "1432.0",
+      "expected_type": "number",
+      "ok": true,
+      "note": "匹配 1432.0",
+      "judged_by": "value",
+      "ms": 6383,
+      "status": "success",
+      "code": "",
+      "sql": "SELECT SUM(\"订单金额\") AS \"销售总额\" FROM \"sales\" WHERE \"订单状态\" = '已完成'"
+    },
+    {
+      "id": "Q02",
+      "question": "一共有多少笔已完成订单？",
+      "expected": "10",
+      "expected_type": "number",
+      "ok": true,
+      "note": "匹配 10.0",
+      "judged_by": "value",
+      "ms": 7553,
+      "status": "success",
+      "code": "",
+      "sql": "SELECT COUNT(DISTINCT \"订单编号\") AS \"已完成订单笔数\" FROM \"sales\" WHERE \"订单状态\" = '已完成'"
+    },
+    {
+      "id": "Q03",
+      "question": "已完成订单的平均订单金额是多少？",
+      "expected": "143.2",
+      "expected_type": "number",
+      "ok": true,
+      "note": "匹配 143.2",
+      "judged_by": "value",
+      "ms": 13235,
+      "status": "success",
+      "code": "",
+      "sql": "SELECT AVG(\"订单金额\") AS \"平均订单金额\" FROM \"sales\" WHERE \"订单状态\" = '已完成'"
+    },
+    {
+      "id": "Q04",
+      "question": "已完成订单一共卖出了多少件商品（销售数量合计）？",
+      "expected": "23",
+      "expected_type": "number",
+      "ok": true,
+      "note": "匹配 23.0",
+      "judged_by": "value",
+      "ms": 2944,
+      "status": "success",
+      "code": "",
+      "sql": "SELECT SUM(\"销售数量\") AS \"销售数量合计\" FROM \"sales\" WHERE \"订单状态\" = '已完成'"
+    },
+    {
+      "id": "Q05",
+      "question": "已取消订单的金额合计是多少？",
+      "expected": "215.0",
+      "expected_type": "number",
+      "ok": true,
+      "note": "匹配 215.0",
+      "judged_by": "value",
+      "ms": 6072,
+      "status": "success",
+      "code": "",
+      "sql": "SELECT SUM(\"订单金额\") AS \"金额合计\" FROM \"sales\" WHERE \"订单状态\" = '已取消'"
+    }
+  ],
+  "passed": 5,
+  "accuracy": 1.0,
+  "refuse_by_keyword": 0
+}

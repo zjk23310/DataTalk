@@ -70,11 +70,25 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 - `success`：包含结果列、行、SQL、数据来源、筛选条件与可选图表类型。
 - `error`：包含稳定错误代码及可读提示；不能将错误展示为查询成功。
 
-成功返回 B 的查询结果并附带 `clarifications` 和生成次数 `generation_attempts`。对确认过的销量指标和订单范围，使用保守规则检查 SQL 是否有明显不一致；未通过时使用固定反馈重新生成一次，仍无法确认则以 HTTP 200 返回 `NOT_ANALYZABLE`，不执行查询。该检查并不能证明结果正确，复杂但有效的查询也可能被拒绝。B 的安全检查仍是必经入口。无效状态、策略拒绝和服务不可用等错误使用非 2xx HTTP 状态及错误 JSON；D 的现有评测客户端尚未解析非 2xx 的 JSON。模型请求和 DuckDB 分别有各自超时，暂未设置整条链路总超时。SQL 执行失败后的修复及图表尚未实现。
+成功返回 B 的查询结果并附带 `clarifications` 和生成次数 `generation_attempts`。对确认过的销量指标和订单范围，使用保守规则检查 SQL 是否有明显不一致；未通过时使用固定反馈重新生成一次，仍无法确认则以 HTTP 200 返回 `NOT_ANALYZABLE`，不执行查询。该检查并不能证明结果正确，复杂但有效的查询也可能被拒绝。B 的安全检查仍是必经入口。无效状态、策略拒绝和服务不可用等错误使用非 2xx HTTP 状态及错误 JSON；评测客户端读取非 2xx 的响应体并记录其中的 `code`。模型请求和 DuckDB 分别有各自超时，暂未设置整条链路总超时。SQL 执行失败后的修复及图表尚未实现。
 
 ## 模块当前 Python 接口
 
 `process_question` 是供 HTTP 路由调用的本地函数。首次调用传原问题和表结构；如果返回 `clarification_required`，调用方保存原问题、表结构与返回的 `id`，呈现 `question` 和 `options`，将所选选项键加入 `answers` 字典后再次调用。可能连续返回多次澄清。全部完成后返回 `sql_generated`、`sql`、`message`、已确认的 `clarifications` 和 `generation_attempts`；这只表示 SQL 已生成，不表示查询成功。生成或校验异常分别以 `GenerationError`、`DataError` 抛出。当前 HTTP 路由使用单进程短期状态绑定澄清与文件、原问题，尚未实现持久化或多用户会话隔离。
+
+### 内部状态与 HTTP 状态的对应
+
+`sql_generated` 只存在于 `process_question` 的返回值中，表示 SQL 已生成、尚未校验和执行，不是 HTTP 响应状态。保留这个状态，是为了让调用方能区分“需要澄清”“SQL 已生成”“查询成功”三种情况，避免把未经校验的 SQL 当作结果。
+
+HTTP 层不直接返回 `sql_generated`。`/api/questions` 收到该状态后，由后端完成校验与执行再决定响应：
+
+| 模块返回 | 后端动作 | HTTP 响应 |
+| --- | --- | --- |
+| `clarification_required` | 保存原问题与已确认口径 | 同状态，附问题、选项与澄清标识 |
+| `sql_generated` | 校验候选 SQL 并执行 | 成功时 `success`，附结果列、行、SQL、来源与筛选条件；失败时 `error`，附错误码 |
+| 抛出 `GenerationError` | 映射为可读错误 | `error`，错误码按失败原因取 `NOT_ANALYZABLE` 或 `DEPENDENCY_UNAVAILABLE` |
+
+评测脚本只按 HTTP 响应判定。`sql_generated` 不带结果行，若原样返回，数值题与键值对题都会被判为未完成。
 
 ## 错误码
 
