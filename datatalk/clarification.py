@@ -4,6 +4,8 @@ import re
 from typing import Mapping
 
 from .sql_generator import GenerationError, TableSchema, generate_sql
+from .errors import DataError
+from .validation import check_confirmed_sql
 
 
 QUESTIONS = {
@@ -57,6 +59,20 @@ def process_question(question: str, schema: TableSchema, *, answers: Mapping[str
     if pending:
         return pending
     confirmed = {key: QUESTIONS[key]["options"][value] for key, value in answers.items()}
-    result = generate_sql(question, schema, endpoint=endpoint, model=model, api_key=api_key,
-                          timeout=timeout, clarifications=confirmed)
-    return {"status": "sql_generated", **result, "clarifications": confirmed}
+    correction = None
+    for attempt in (1, 2):
+        kwargs = {"endpoint": endpoint, "model": model, "api_key": api_key,
+                  "timeout": timeout, "clarifications": confirmed}
+        if correction:
+            kwargs["correction"] = correction
+        result = generate_sql(question, schema, **kwargs)
+        try:
+            check_confirmed_sql(result["sql"], answers)
+        except DataError as exc:
+            if exc.code != "NOT_ANALYZABLE" or attempt == 2:
+                raise
+            correction = ("上次生成的查询未通过已确认口径检查。请严格按 clarifications 中"
+                          "选择的指标字段及订单范围重新生成 SQL。")
+            continue
+        return {"status": "sql_generated", **result, "clarifications": confirmed,
+                "generation_attempts": attempt}

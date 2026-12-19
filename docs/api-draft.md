@@ -1,6 +1,6 @@
 # 接口草案
 
-> 2026-12-19 联调版。B 已实现上传、取表结构及受控查询。提问、修复和图表部分仍待联调。见 [上传验证](B-upload.md) 和 [查询验证及运行说明](B-query.md)。
+> 联调版。B 已实现上传、取表结构及受控查询；A 已实现最小提问接口。自动修复和图表仍待实现。见 [上传验证](B-upload.md) 和 [查询验证及运行说明](B-query.md)。
 
 ## 上传数据（B，已实现）
 
@@ -60,9 +60,9 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 - 列名数组与二维行数组按位置对应，兼容 D 的判定器。日期和时间戳使用 ISO 字符串，空值用 null。高精度数值可能以字符串返回，见查询验证记录。空结果返回 success、空 rows 和提示。
 - 失败抛出 DataError。建议只对 EXECUTION_ERROR 尝试一次修复，新 SQL 仍从同一入口校验。策略拒绝、资源超限或失效 ID 不重试。仅传递固定错误分类和脱敏提示，不转发驱动的原始异常。单库内存预算 128 MB，执行及读取预算 10 秒，最多 1000 行、约 2 MiB 结果。超限不返回部分行。
 
-## 提问（A，待联调）
+## 提问（A，最小实现）
 
-`POST /api/questions`，提交 `file_id` 和 `question`；如用户正在回答澄清，还需提供先前的 `clarification_id` 和选择。首次请求兼容 D 的脚本，例如 `{"file_id":"...","question":"已完成订单的销售总额是多少？"}`。建议澄清时补充 `clarification_id` 与 `choice`，choice 取选项键。标识由 A 绑定文件、原问题和累计选项，下一轮澄清返回新标识。业务拒答建议用 HTTP 200 加 error 和 code，以便现有评测脚本读取。
+`POST /api/questions`，首次提交 `{"file_id":"...","question":"已完成订单的销售总额是多少？"}`。需要澄清时返回 `clarification_id`、问题 `question` 和选项字典 `options`，再次提交 `{"file_id":"...","clarification_id":"...","choice":"amount"}`；`choice` 为选项键。如果还有后续澄清，会返回新的标识。标识绑定文件、原问题和累计选项，一次使用有效，15 分钟后过期。状态仅保存在当前进程；文件替换或服务重启后需要重新提问。无效选择不会消耗标识；选择有效后即消耗，生成或执行失败时需重新提问。
 
 响应统一使用 `status` 区分：
 
@@ -70,11 +70,11 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 - `success`：包含结果列、行、SQL、数据来源、筛选条件与可选图表类型。
 - `error`：包含稳定错误代码及可读提示；不能将错误展示为查询成功。
 
-澄清信息要与原始问题关联，避免用户确认后丢失上下文。提问路由的整体超时和 HTTP 状态码需另行联调。
+成功返回 B 的查询结果并附带 `clarifications` 和生成次数 `generation_attempts`。对确认过的销量指标和订单范围，使用保守规则检查 SQL 是否有明显不一致；未通过时使用固定反馈重新生成一次，仍无法确认则以 HTTP 200 返回 `NOT_ANALYZABLE`，不执行查询。该检查并不能证明结果正确，复杂但有效的查询也可能被拒绝。B 的安全检查仍是必经入口。无效状态、策略拒绝和服务不可用等错误使用非 2xx HTTP 状态及错误 JSON；D 的现有评测客户端尚未解析非 2xx 的 JSON。模型请求和 DuckDB 分别有各自超时，暂未设置整条链路总超时。SQL 执行失败后的修复及图表尚未实现。
 
 ## 模块当前 Python 接口
 
-`process_question` 是本地函数，并非已经实现的 HTTP 路由。首次调用传原问题和表结构；如果返回 `clarification_required`，调用方保存原问题、表结构与返回的 `id`，呈现 `question` 和 `options`，将所选选项键加入 `answers` 字典后再次调用。可能连续返回多次澄清。全部完成后返回 `sql_generated`、`sql`、`message` 和已确认的 `clarifications`；这只表示 SQL 已生成，不表示查询成功。生成异常以 `GenerationError` 抛出。HTTP 会话存储、澄清标识与防止跨会话串用仍需在联调时设计。
+`process_question` 是供 HTTP 路由调用的本地函数。首次调用传原问题和表结构；如果返回 `clarification_required`，调用方保存原问题、表结构与返回的 `id`，呈现 `question` 和 `options`，将所选选项键加入 `answers` 字典后再次调用。可能连续返回多次澄清。全部完成后返回 `sql_generated`、`sql`、`message`、已确认的 `clarifications` 和 `generation_attempts`；这只表示 SQL 已生成，不表示查询成功。生成或校验异常分别以 `GenerationError`、`DataError` 抛出。当前 HTTP 路由使用单进程短期状态绑定澄清与文件、原问题，尚未实现持久化或多用户会话隔离。
 
 ## 错误码
 

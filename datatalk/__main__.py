@@ -5,6 +5,7 @@ import sys
 
 from .config import load_config
 from .clarification import process_question
+from .errors import DataError
 from .sql_generator import GenerationError, SAMPLE_SALES_SCHEMA
 
 
@@ -34,7 +35,7 @@ def main() -> int:
                     answers[result["id"]] = options[int(choice) - 1][0]
                     break
                 print("选项无效，请重新输入。")
-    except (GenerationError, ValueError, OSError, UnicodeError) as exc:
+    except (DataError, GenerationError, ValueError, OSError, UnicodeError) as exc:
         print(f"生成失败：{exc}", file=sys.stderr)
         return 1
     except (EOFError, KeyboardInterrupt):

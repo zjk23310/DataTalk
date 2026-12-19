@@ -75,6 +75,14 @@ class GeneratorTests(unittest.TestCase):
         with self.assertRaisesRegex(GenerationError, "格式"):
             self.generate()
 
+    def test_confirmed_metric_rewrites_only_resolved_question(self):
+        ModelHandler.response = {"choices": [{"message": {"content": '{"sql":"SELECT 1", "message":""}'}}]}
+        generate_sql("各商品的销量是多少？", SAMPLE_SALES_SCHEMA, endpoint=self.endpoint,
+                     model="test-model", api_key="test-key", clarifications={"metric": "销售金额"})
+        payload = json.loads(ModelHandler.received["messages"][1]["content"])
+        self.assertEqual(payload["question"], "各商品的销量是多少？")
+        self.assertEqual(payload["resolved_question"], "各商品的销售金额是多少？")
+
     def test_model_cannot_answer(self):
         ModelHandler.response = {"choices": [{"message": {"content": '{"sql":"", "message":"缺少字段"}'}}]}
         with self.assertRaisesRegex(GenerationError, "缺少字段"):
