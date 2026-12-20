@@ -4,9 +4,11 @@ from pathlib import Path
 import sqlite3
 import threading
 import unittest
+from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.error import HTTPError, URLError
 
-from datatalk.sql_generator import GenerationError, SAMPLE_SALES_SCHEMA, generate_sql
+from datatalk.sql_generator import GenerationError, ModelRefusal, ModelTimeout, SAMPLE_SALES_SCHEMA, generate_sql
 
 
 class ModelHandler(BaseHTTPRequestHandler):
@@ -85,7 +87,41 @@ class GeneratorTests(unittest.TestCase):
 
     def test_model_cannot_answer(self):
         ModelHandler.response = {"choices": [{"message": {"content": '{"sql":"", "message":"缺少字段"}'}}]}
-        with self.assertRaisesRegex(GenerationError, "缺少字段"):
+        with self.assertRaisesRegex(ModelRefusal, "缺少字段") as result:
+            self.generate()
+        self.assertEqual(result.exception.code, "NOT_ANALYZABLE")
+
+    def test_structured_refusal_code_and_unknown_fallback(self):
+        for code, expected in [("NO_SUCH_FIELD", "NO_SUCH_FIELD"), ("UNTRUSTED_CODE", "NOT_ANALYZABLE")]:
+            ModelHandler.response = {"choices": [{"message": {"content": json.dumps(
+                {"sql": "", "code": code, "message": "缺少字段"}, ensure_ascii=False)}}]}
+            with self.assertRaises(ModelRefusal) as result:
+                self.generate()
+            self.assertEqual(result.exception.code, expected)
+
+    def test_timeout_distinct_from_connection_failure(self):
+        with patch("datatalk.sql_generator.urlopen", side_effect=URLError(TimeoutError("timeout"))):
+            with self.assertRaises(ModelTimeout):
+                self.generate()
+        with patch("datatalk.sql_generator.urlopen", side_effect=URLError("offline")):
+            with self.assertRaises(GenerationError) as result:
+                self.generate()
+            self.assertNotIsInstance(result.exception, ModelTimeout)
+        for status in (408, 504):
+            err = HTTPError(self.endpoint, status, "timeout", {}, None)
+            with patch("datatalk.sql_generator.urlopen", side_effect=err):
+                with self.assertRaises(ModelTimeout):
+                    self.generate()
+        err = HTTPError(self.endpoint, 429, "rate limit", {}, None)
+        with patch("datatalk.sql_generator.urlopen", side_effect=err):
+            with self.assertRaises(GenerationError) as result:
+                self.generate()
+            self.assertNotIsInstance(result.exception, ModelTimeout)
+
+    def test_conflicting_sql_and_refusal_code_is_rejected(self):
+        ModelHandler.response = {"choices": [{"message": {"content": json.dumps(
+            {"sql": "SELECT 1", "code": "POLICY_DENIED", "message": "拒绝"})}}]}
+        with self.assertRaises(GenerationError):
             self.generate()
 
     def test_http_error_and_empty_question(self):
