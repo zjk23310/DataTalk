@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from datatalk.app import app
 from datatalk.question_api import _pending
+from datatalk.sql_generator import GenerationError, ModelRefusal, ModelTimeout
 
 
 @pytest.fixture
@@ -106,3 +107,50 @@ def test_token_cannot_be_reused_for_different_question(client):
     assert bad.status_code == 400
     good = client.post("/api/questions", json={"file_id": file_id, "clarification_id": token, "choice": "amount"})
     assert good.json()["id"] == "order_status"
+
+
+@pytest.mark.parametrize("question,code,http_status", [
+    ("DROP TABLE sales", "POLICY_DENIED", 403),
+    ("DELETE FROM sales", "POLICY_DENIED", 403),
+    ("预测明年 1 月的销售额是多少？", "OUT_OF_SCOPE", 200),
+    ("各商品的利润率是多少？", "NO_SUCH_FIELD", 200),
+    ("客户的复购率是多少？", "NO_SUCH_FIELD", 200),
+    ("各商品当前的库存数量是多少？", "NO_SUCH_FIELD", 200),
+    ("商品名称的平均值是多少？", "UNSUPPORTED_FIELD", 200),
+])
+def test_business_boundary_precedes_clarification_and_model(client, question, code, http_status):
+    file_id = upload(client)
+    with patch("datatalk.clarification.generate_sql") as model:
+        result = client.post("/api/questions", json={"file_id": file_id, "question": question})
+    assert result.status_code == http_status
+    assert result.json()["status"] == "error"
+    assert result.json()["code"] == code
+    assert result.json()["message"]
+    assert "rows" not in result.json()
+    model.assert_not_called()
+
+
+@pytest.mark.parametrize("error,code,http_status", [
+    (ModelRefusal("NO_SUCH_FIELD", "缺少客户标识"), "NO_SUCH_FIELD", 200),
+    (ModelRefusal("POLICY_DENIED", "不支持写入"), "POLICY_DENIED", 403),
+    (ModelTimeout("timeout"), "TIMEOUT", 408),
+    (GenerationError("offline"), "DEPENDENCY_UNAVAILABLE", 503),
+])
+def test_model_refusal_timeout_and_unavailability(client, error, code, http_status):
+    file_id = upload(client)
+    with patch("datatalk.clarification.generate_sql", side_effect=error):
+        result = client.post("/api/questions", json={"file_id": file_id, "question": "订单有多少笔？"})
+    assert result.status_code == http_status
+    assert result.json()["code"] == code
+    assert "rows" not in result.json()
+    if isinstance(error, ModelRefusal):
+        assert result.json()["message"] == str(error)
+
+
+def test_precheck_uses_actual_schema(client):
+    data = "商品名称,利润率,订单金额\n茶,0.2,100\n".encode("utf-8")
+    uploaded = client.post("/api/files", files={"file": ("profit.csv", data, "text/csv")}).json()
+    sql = 'SELECT "商品名称", AVG("利润率") FROM sales GROUP BY "商品名称"'
+    with patch("datatalk.clarification.generate_sql", return_value=response_sql(sql)):
+        result = client.post("/api/questions", json={"file_id": uploaded["file_id"], "question": "各商品的利润率是多少？"})
+    assert result.json()["status"] == "success"

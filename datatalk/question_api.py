@@ -12,7 +12,7 @@ from .clarification import QUESTIONS, process_question
 from .config import load_config
 from .data_service import execute_query, get_schema
 from .errors import DataError
-from .sql_generator import GenerationError
+from .sql_generator import GenerationError, ModelRefusal, ModelTimeout
 
 router = APIRouter()
 _TTL = 15 * 60
@@ -87,9 +87,15 @@ def ask_question(request: QuestionRequest):
                                   model=config["DATATALK_LLM_MODEL"],
                                   api_key=config["DATATALK_LLM_API_KEY"])
     except DataError as exc:
-        if exc.code == "NOT_ANALYZABLE":
+        if exc.code in {"OUT_OF_SCOPE", "NO_SUCH_FIELD", "UNSUPPORTED_FIELD", "NOT_ANALYZABLE"}:
             return exc.as_dict()
         raise
+    except ModelRefusal as exc:
+        if exc.code == "POLICY_DENIED":
+            raise DataError(exc.code, str(exc), 403) from None
+        return {"status": "error", "code": exc.code, "message": str(exc)}
+    except ModelTimeout:
+        raise DataError("TIMEOUT", "模型请求超时，请稍后重试。", 408) from None
     except (GenerationError, ValueError, OSError, UnicodeError):
         raise DataError("DEPENDENCY_UNAVAILABLE", "模型调用失败或配置不正确，请检查配置后重试。", 503) from None
 

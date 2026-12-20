@@ -6,6 +6,7 @@ from typing import Mapping
 from .sql_generator import GenerationError, TableSchema, generate_sql
 from .errors import DataError
 from .validation import check_confirmed_sql
+from .question_screen import screen_question
 
 
 QUESTIONS = {
@@ -36,6 +37,7 @@ def next_clarification(question: str, schema: TableSchema,
     """
     if not question or not question.strip():
         raise GenerationError("问题不能为空。")
+    screen_question(question, schema)
     answers = {} if answers is None else dict(answers)
     for key, value in answers.items():
         if key not in QUESTIONS or value not in QUESTIONS[key]["options"]:
