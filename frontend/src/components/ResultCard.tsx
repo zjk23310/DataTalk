@@ -1,0 +1,329 @@
+import { useMemo, useState } from 'react';
+import {
+  ArrowUpDown,
+  BarChart3,
+  CheckCircle2,
+  Code2,
+  Download,
+  FileSpreadsheet,
+  Filter,
+  Inbox,
+  LineChart,
+  ShieldCheck,
+  Table2,
+} from 'lucide-react';
+import type { ConfirmedStep, QuerySuccessResponse, SqlDrawerPayload } from '../types';
+import {
+  buildCsvContent,
+  extractFiltersFromSql,
+  formatCellValue,
+  inferChartSpec,
+  inferKpiSummary,
+  toNumericValue,
+  type ChartKind,
+} from '../utils/chartUtils';
+import { ChartPanel } from './ChartPanel';
+
+interface ResultCardProps {
+  originalQuestion: string;
+  data: QuerySuccessResponse;
+  confirmedSteps: ConfirmedStep[];
+  onOpenSql: (payload: SqlDrawerPayload) => void;
+}
+
+type ViewTab = 'table' | ChartKind;
+
+const CLARIFICATION_KEY_LABEL: Record<string, string> = {
+  metric: '指标口径',
+  order_status: '订单范围',
+};
+
+export function ResultCard({
+  originalQuestion,
+  data,
+  confirmedSteps,
+  onOpenSql,
+}: ResultCardProps) {
+  const chartSpec = useMemo(
+    () => inferChartSpec(data.columns, data.rows, data.chart_type),
+    [data.columns, data.rows, data.chart_type],
+  );
+  const kpi = useMemo(() => inferKpiSummary(data.columns, data.rows), [data.columns, data.rows]);
+  const filters = useMemo(
+    () =>
+      data.filters && data.filters.length > 0
+        ? data.filters
+        : extractFiltersFromSql(data.sql),
+    [data.filters, data.sql],
+  );
+
+  const mergedClarifications = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const step of confirmedSteps) {
+      out[step.id] = step.choiceLabel;
+    }
+    if (data.clarifications) {
+      for (const [k, v] of Object.entries(data.clarifications)) {
+        out[k] = v;
+      }
+    }
+    return out;
+  }, [confirmedSteps, data.clarifications]);
+
+  const [activeView, setActiveView] = useState<ViewTab>(() =>
+    chartSpec ? chartSpec.recommended : 'table',
+  );
+  const [sortCol, setSortCol] = useState<number | null>(null);
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+
+  const sortedRows = useMemo(() => {
+    if (sortCol === null) {
+      return data.rows;
+    }
+    const copy = [...data.rows];
+    copy.sort((a, b) => {
+      const va = a[sortCol];
+      const vb = b[sortCol];
+      if (va === null || va === undefined) return 1;
+      if (vb === null || vb === undefined) return -1;
+      const na = toNumericValue(va);
+      const nb = toNumericValue(vb);
+      if (na !== null && nb !== null) {
+        return sortDir === 'asc' ? na - nb : nb - na;
+      }
+      const sa = String(va);
+      const sb = String(vb);
+      return sortDir === 'asc' ? sa.localeCompare(sb, 'zh-CN') : sb.localeCompare(sa, 'zh-CN');
+    });
+    return copy;
+  }, [data.rows, sortCol, sortDir]);
+
+  const toggleSort = (colIdx: number) => {
+    if (sortCol === colIdx) {
+      if (sortDir === 'desc') {
+        setSortDir('asc');
+      } else {
+        setSortCol(null);
+      }
+    } else {
+      setSortCol(colIdx);
+      setSortDir('desc');
+    }
+  };
+
+  const handleDownloadCsv = () => {
+    const csv = buildCsvContent(data.columns, data.rows);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `datatalk-result-${Date.now()}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const openDrawer = () => {
+    onOpenSql({
+      question: originalQuestion,
+      sql: data.sql,
+      source: data.source,
+      clarifications: mergedClarifications,
+      filters,
+      rowCount: data.rows.length,
+      generationAttempts: data.generation_attempts,
+    });
+  };
+
+  const clarificationEntries = Object.entries(mergedClarifications);
+  const isEmpty = data.rows.length === 0;
+
+  return (
+    <div className="assistant-card result-card">
+      <div className="result-header">
+        <div className="result-header-left">
+          <CheckCircle2 size={18} className="icon-green" />
+          <span className="result-title">查询结果</span>
+          <span className="muted-tag">
+            {isEmpty ? '0 行结果' : `共 ${data.rows.length} 行 · ${data.columns.length} 列`}
+          </span>
+          {data.generation_attempts && data.generation_attempts > 1 ? (
+            <span className="attempt-pill">口径复核重试第 {data.generation_attempts} 次通过</span>
+          ) : null}
+        </div>
+
+        <div className="result-header-actions">
+          {chartSpec && !isEmpty && (
+            <div className="segmented-control" role="tablist" aria-label="结果展示方式">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeView === 'bar'}
+                className={activeView === 'bar' ? 'seg-btn seg-btn-active' : 'seg-btn'}
+                onClick={() => setActiveView('bar')}
+              >
+                <BarChart3 size={14} /> 柱状图
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeView === 'line'}
+                className={activeView === 'line' ? 'seg-btn seg-btn-active' : 'seg-btn'}
+                onClick={() => setActiveView('line')}
+              >
+                <LineChart size={14} /> 折线图
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeView === 'table'}
+                className={activeView === 'table' ? 'seg-btn seg-btn-active' : 'seg-btn'}
+                onClick={() => setActiveView('table')}
+              >
+                <Table2 size={14} /> 数据表
+              </button>
+            </div>
+          )}
+
+          {!isEmpty && (
+            <button
+              type="button"
+              className="btn btn-subtle btn-sm"
+              onClick={handleDownloadCsv}
+              title="导出当前查询结果为 CSV"
+            >
+              <Download size={14} /> 导出 CSV
+            </button>
+          )}
+          <button type="button" className="btn btn-outline-blue btn-sm" onClick={openDrawer}>
+            <Code2 size={14} /> 查看 SQL
+          </button>
+        </div>
+      </div>
+
+      <div className="result-body-grid">
+        <div className="result-main-col">
+          {isEmpty ? (
+            <div className="empty-result-box">
+              <Inbox size={28} className="icon-muted" />
+              <div className="empty-result-title">{data.message || '该查询条件下无数据。'}</div>
+              <p className="small-text">
+                空结果属于正常业务查询结果，请核对右侧筛选条件或查看 SQL 确认时间范围与字段值。
+              </p>
+            </div>
+          ) : (
+            <>
+              {kpi && (
+                <div className="kpi-callout">
+                  {kpi.secondaryLabel && (
+                    <div className="kpi-callout-meta">
+                      {kpi.secondaryLabel}：<strong>{kpi.secondaryValue}</strong>
+                    </div>
+                  )}
+                  <div className="kpi-callout-label">{kpi.label}</div>
+                  <div className="kpi-callout-value">{kpi.value}</div>
+                </div>
+              )}
+
+              {chartSpec && activeView !== 'table' ? (
+                <ChartPanel spec={chartSpec} kind={activeView} />
+              ) : (
+                <div className="table-scroll result-table-wrap">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        {data.columns.map((col, idx) => (
+                          <th key={`${col}-${idx}`}>
+                            <button
+                              type="button"
+                              className="th-sort-btn"
+                              onClick={() => toggleSort(idx)}
+                              title="点击按此列排序"
+                            >
+                              <span>{col}</span>
+                              <ArrowUpDown
+                                size={12}
+                                className={sortCol === idx ? 'sort-active' : 'sort-idle'}
+                              />
+                            </button>
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {sortedRows.map((row, rIdx) => (
+                        <tr key={rIdx}>
+                          {row.map((cell, cIdx) => {
+                            const isNum = toNumericValue(cell) !== null;
+                            const isNull = cell === null || cell === undefined;
+                            return (
+                              <td
+                                key={cIdx}
+                                className={`${isNum ? 'num-cell mono' : ''} ${isNull ? 'null-cell' : ''}`}
+                              >
+                                {formatCellValue(cell)}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        <aside className="evidence-panel" aria-label="计算与可信度依据">
+          <div className="evidence-title">
+            <ShieldCheck size={15} className="icon-blue" />
+            计算与可信度
+          </div>
+
+          <div className="evidence-item">
+            <span className="evidence-label">
+              <FileSpreadsheet size={13} /> 数据来源
+            </span>
+            <span className="evidence-value">{data.source}</span>
+          </div>
+
+          <div className="evidence-item">
+            <span className="evidence-label">确认口径</span>
+            {clarificationEntries.length > 0 ? (
+              <div className="evidence-tags">
+                {clarificationEntries.map(([k, v]) => (
+                  <span key={k} className="evidence-pill">
+                    {CLARIFICATION_KEY_LABEL[k] ?? k}：{v}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <span className="evidence-value muted-cell">问题已明确或无需额外澄清</span>
+            )}
+          </div>
+
+          <div className="evidence-item">
+            <span className="evidence-label">
+              <Filter size={13} /> 筛选条件
+            </span>
+            {filters.length > 0 ? (
+              <div className="evidence-tags">
+                {filters.map((cond, idx) => (
+                  <code key={idx} className="filter-pill mono">
+                    {cond}
+                  </code>
+                ))}
+              </div>
+            ) : (
+              <span className="evidence-value muted-cell">全表汇总（无 WHERE 筛选）</span>
+            )}
+          </div>
+
+          <button type="button" className="evidence-sql-link" onClick={openDrawer}>
+            <Code2 size={14} /> 展开只读 SQL 抽屉 →
+          </button>
+        </aside>
+      </div>
+    </div>
+  );
+}

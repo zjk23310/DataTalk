@@ -1,0 +1,83 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildCsvContent,
+  extractFiltersFromSql,
+  formatCellValue,
+  inferChartSpec,
+  inferKpiSummary,
+  tokenizeSqlLine,
+} from './chartUtils';
+
+describe('chartUtils', () => {
+  it('recommends bar chart for categorical grouped rows', () => {
+    const spec = inferChartSpec(
+      ['商品类别', '销售额'],
+      [
+        ['食品', 650],
+        ['家居', 532],
+        ['文具', 250],
+      ],
+    );
+    expect(spec).not.toBeNull();
+    expect(spec?.recommended).toBe('bar');
+    expect(spec?.categories).toEqual(['食品', '家居', '文具']);
+    expect(spec?.series[0].values).toEqual([650, 532, 250]);
+  });
+
+  it('recommends line chart for ISO date or DuckDB DATE_TRUNC timestamps', () => {
+    const spec = inferChartSpec(
+      ['月份', '销售额'],
+      [
+        ['2026-01-01T00:00:00', 248],
+        ['2026-02-01T00:00:00', 540],
+        ['2026-03-01T00:00:00', 504],
+      ],
+    );
+    expect(spec).not.toBeNull();
+    expect(spec?.recommended).toBe('line');
+    expect(spec?.categories).toEqual(['2026-01', '2026-02', '2026-03']);
+  });
+
+  it('supports high-precision string numbers in charts while preserving exact string display', () => {
+    const bigDecimal = '1234567890123456.78';
+    const spec = inferChartSpec(
+      ['地区', '金额'],
+      [
+        ['华东', bigDecimal],
+        ['华北', '98765.43'],
+      ],
+    );
+    expect(spec).not.toBeNull();
+    expect(formatCellValue(bigDecimal)).toBe(bigDecimal);
+  });
+
+  it('returns null chartSpec for single-row or empty results and detects KPI', () => {
+    expect(inferChartSpec(['销售总额'], [[1432]])).toBeNull();
+    expect(inferChartSpec(['商品类别', '销售额'], [])).toBeNull();
+    expect(inferKpiSummary(['销售总额'], [[1432]])).toEqual({
+      label: '销售总额',
+      value: '1,432',
+    });
+  });
+
+  it('extracts WHERE filter clauses cleanly including BETWEEN', () => {
+    const sql = `SELECT SUM("订单金额") FROM "sales" WHERE "订单状态" = '已完成' AND "订单日期" BETWEEN '2026-01-01' AND '2026-03-31' GROUP BY "商品类别"`;
+    expect(extractFiltersFromSql(sql)).toEqual([
+      `"订单状态" = '已完成'`,
+      `"订单日期" BETWEEN '2026-01-01' AND '2026-03-31'`,
+    ]);
+  });
+
+  it('tokenizes SQL keywords, functions, identifiers, and strings', () => {
+    const tokens = tokenizeSqlLine(`SELECT SUM("订单金额") FROM "sales" WHERE "订单状态" = '已完成'`);
+    expect(tokens.some((t) => t.type === 'keyword' && t.text === 'SELECT')).toBe(true);
+    expect(tokens.some((t) => t.type === 'function' && t.text === 'SUM')).toBe(true);
+    expect(tokens.some((t) => t.type === 'string' && t.text === "'已完成'")).toBe(true);
+  });
+
+  it('escapes CSV values with UTF-8 BOM', () => {
+    const csv = buildCsvContent(['名称', '备注'], [['咖啡豆', '含,逗号"引号"']]);
+    expect(csv.startsWith('\uFEFF')).toBe(true);
+    expect(csv).toContain('"含,逗号""引号"""');
+  });
+});
