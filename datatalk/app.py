@@ -1,9 +1,12 @@
 """Local FastAPI entry point. Run a single worker for the in-memory file store."""
 
+from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
@@ -15,6 +18,17 @@ from .ingestion import MAX_FILE_BYTES, TOO_LARGE
 from .question_api import router as question_router
 
 app = FastAPI(title="DataTalk")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+        "http://127.0.0.1:4173",
+        "http://localhost:4173",
+    ],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type"],
+)
 app.include_router(question_router)
 MAX_REQUEST_BYTES = MAX_FILE_BYTES + 64 * 1024
 
@@ -98,3 +112,19 @@ async def upload_file(request: Request):
     finally:
         await form.close()
     return await run_in_threadpool(upload_csv, file.filename, content)
+
+
+_FRONTEND_DIST = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+if (_FRONTEND_DIST / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=str(_FRONTEND_DIST / "assets")), name="frontend-assets")
+
+
+@app.get("/", include_in_schema=False)
+async def serve_frontend_index():
+    """Serve the built frontend bundle when present without interfering with /api or /docs."""
+    index_file = _FRONTEND_DIST / "index.html"
+    if index_file.is_file():
+        return FileResponse(index_file)
+    return JSONResponse(
+        {"status": "ok", "message": "DataTalk API is running. Build frontend/ to serve UI at / or visit /docs."}
+    )

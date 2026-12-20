@@ -1,0 +1,405 @@
+import { useCallback, useMemo, useState } from 'react';
+import {
+  Database,
+  FileSpreadsheet,
+  FlaskConical,
+  MessageSquare,
+  ShieldCheck,
+  Upload,
+} from 'lucide-react';
+import { postQuestion, uploadCsvFile } from './api/client';
+import { ChatView } from './components/ChatView';
+import { OverviewView } from './components/OverviewView';
+import { SqlDrawer } from './components/SqlDrawer';
+import { UploadView } from './components/UploadView';
+import { createSampleSalesFile } from './data/sampleSales';
+import type {
+  ActiveTab,
+  ApiErrorResponse,
+  ChatItem,
+  ConfirmedStep,
+  FileInfo,
+  QuestionApiResponse,
+  SqlDrawerPayload,
+} from './types';
+
+function nowTime(): string {
+  return new Date().toLocaleTimeString('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+let seq = 1;
+function nextId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${seq++}`;
+}
+
+export function App() {
+  const [demoMode, setDemoMode] = useState(false);
+  const [activeTab, setActiveTab] = useState<ActiveTab>('upload');
+  const [currentFile, setCurrentFile] = useState<FileInfo | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<ApiErrorResponse | null>(null);
+  const [chatItems, setChatItems] = useState<ChatItem[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [sqlDrawer, setSqlDrawer] = useState<SqlDrawerPayload | null>(null);
+
+  const hasPendingClarification = useMemo(
+    () =>
+      chatItems.some(
+        (item) =>
+          item.kind === 'clarification' &&
+          !item.resolvedChoiceKey &&
+          !item.expiredOrCancelled,
+      ),
+    [chatItems],
+  );
+
+  const applyUploadSuccess = useCallback((fileInfo: FileInfo) => {
+    // Per api-draft.md: new successful upload immediately invalidates old ID,
+    // so clear previous results and clarification state.
+    setCurrentFile(fileInfo);
+    setUploadError(null);
+    setChatItems([]);
+    setSqlDrawer(null);
+  }, []);
+
+  const handleUploadFile = async (file: File) => {
+    setUploading(true);
+    setUploadError(null);
+    try {
+      const result = await uploadCsvFile(file);
+      if (result.ok) {
+        applyUploadSuccess(result.data);
+      } else {
+        // Per api-draft.md: failed upload preserves previous valid file.
+        setUploadError(result.error);
+      }
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleLoadDemoSample = async () => {
+    await handleUploadFile(createSampleSalesFile());
+  };
+
+  const appendApiOutcome = (
+    loadingId: string,
+    originalQuestion: string,
+    response: QuestionApiResponse,
+    confirmedSteps: ConfirmedStep[],
+    stepNumber: number,
+  ) => {
+    setChatItems((prev) => {
+      const withoutLoading = prev.filter((item) => item.id !== loadingId);
+
+      if (response.status === 'clarification_required') {
+        const card: ChatItem = {
+          id: nextId('clarify'),
+          kind: 'clarification',
+          originalQuestion,
+          clarificationId: response.clarification_id,
+          ruleId: response.id,
+          prompt: response.question,
+          options: response.options,
+          stepNumber,
+          previousSteps: confirmedSteps,
+          timestamp: nowTime(),
+        };
+        return [...withoutLoading, card];
+      }
+
+      if (response.status === 'success') {
+        const resultCard: ChatItem = {
+          id: nextId('result'),
+          kind: 'result',
+          originalQuestion,
+          data: response,
+          confirmedSteps,
+          timestamp: nowTime(),
+        };
+        return [...withoutLoading, resultCard];
+      }
+
+      const errorCard: ChatItem = {
+        id: nextId('error'),
+        kind: 'error',
+        originalQuestion,
+        error: response,
+        timestamp: nowTime(),
+      };
+      return [...withoutLoading, errorCard];
+    });
+  };
+
+  const handleSendQuestion = async (question: string) => {
+    if (!currentFile || busy) {
+      return;
+    }
+    const trimmed = question.trim();
+    if (!trimmed) {
+      return;
+    }
+
+    const userItem: ChatItem = {
+      id: nextId('user'),
+      kind: 'user',
+      text: trimmed,
+      timestamp: nowTime(),
+    };
+    const loadingId = nextId('loading');
+    const loadingItem: ChatItem = {
+      id: loadingId,
+      kind: 'loading',
+      question: trimmed,
+      startedAt: Date.now(),
+      stepLabel: '正在解析问题并检查口径…',
+    };
+
+    setChatItems((prev) => [...prev, userItem, loadingItem]);
+    setBusy(true);
+
+    try {
+      const payload = { file_id: currentFile.file_id, question: trimmed };
+      const response = await postQuestion(payload);
+      appendApiOutcome(loadingId, trimmed, response, [], 1);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmClarification = async (
+    itemId: string,
+    clarificationId: string,
+    choiceKey: string,
+    choiceLabel: string,
+  ) => {
+    if (!currentFile || busy) {
+      return;
+    }
+
+    const target = chatItems.find(
+      (item): item is Extract<ChatItem, { kind: 'clarification' }> =>
+        item.id === itemId && item.kind === 'clarification',
+    );
+    if (!target) {
+      return;
+    }
+
+    const updatedSteps: ConfirmedStep[] = [
+      ...target.previousSteps,
+      {
+        id: target.ruleId,
+        question: target.prompt,
+        choiceKey,
+        choiceLabel,
+      },
+    ];
+
+    const loadingId = nextId('loading');
+    setChatItems((prev) => [
+      ...prev.map((item) =>
+        item.id === itemId && item.kind === 'clarification'
+          ? { ...item, submitting: true }
+          : item,
+      ),
+      {
+        id: loadingId,
+        kind: 'loading',
+        question: target.originalQuestion,
+        startedAt: Date.now(),
+        stepLabel: '已提交确认口径，正在继续分析与执行查询…',
+      },
+    ]);
+    setBusy(true);
+
+    try {
+      // Per api-draft.md & team-handoff-a.md: submit option KEY (`choice`), not display label.
+      const payload = {
+        file_id: currentFile.file_id,
+        clarification_id: clarificationId,
+        choice: choiceKey,
+      };
+      const response = await postQuestion(payload);
+
+      // Update the clarification card state based on outcome:
+      // Per api-draft.md: valid choice consumes token; invalid choice does not.
+      setChatItems((prev) =>
+        prev.map((item) => {
+          if (item.id !== itemId || item.kind !== 'clarification') {
+            return item;
+          }
+          if (response.status === 'error' && response.code === 'INVALID_ARGUMENT') {
+            return { ...item, submitting: false, expiredOrCancelled: true };
+          }
+          return {
+            ...item,
+            submitting: false,
+            resolvedChoiceKey: choiceKey,
+            resolvedChoiceLabel: choiceLabel,
+          };
+        }),
+      );
+
+      appendApiOutcome(
+        loadingId,
+        target.originalQuestion,
+        response,
+        updatedSteps,
+        target.stepNumber + 1,
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCancelClarification = (itemId: string) => {
+    setChatItems((prev) =>
+      prev.map((item) =>
+        item.id === itemId && item.kind === 'clarification'
+          ? { ...item, expiredOrCancelled: true }
+          : item,
+      ),
+    );
+  };
+
+  return (
+    <div className="app-shell">
+      <header className="app-header">
+        <div className="brand-group">
+          <span className="brand-title">DataTalk</span>
+          <span className="brand-tag">对话式数据分析原型</span>
+        </div>
+
+        <div className="header-right">
+          {currentFile && (
+            <button
+              type="button"
+              className="header-file-pill"
+              onClick={() => setActiveTab('overview')}
+              title="查看当前数据概览"
+            >
+              <FileSpreadsheet size={14} />
+              <span>{currentFile.filename}</span>
+              <span className="header-file-meta">{currentFile.row_count} 行</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            aria-pressed={demoMode}
+            className={demoMode ? 'demo-toggle-btn demo-toggle-active' : 'demo-toggle-btn'}
+            onClick={() => setDemoMode((prev) => !prev)}
+            title="切换是否显示演示辅助入口（一键载入测试数据集、异常态与边界演示）"
+          >
+            <FlaskConical size={13} />
+            <span>{demoMode ? '演示模式：开' : '演示模式'}</span>
+          </button>
+
+          <span className="header-privacy">
+            <ShieldCheck size={14} /> 本地会话 · 仅元信息出站
+          </span>
+        </div>
+      </header>
+
+      <div className="app-body">
+        <aside className="app-sidebar">
+          <div className="sidebar-heading">工作区</div>
+          <nav aria-label="主导航">
+            <ul className="sidebar-nav">
+              <li>
+                <button
+                  type="button"
+                  className={activeTab === 'upload' ? 'nav-item nav-item-active' : 'nav-item'}
+                  onClick={() => setActiveTab('upload')}
+                >
+                  <Upload size={17} />
+                  <span>上传数据</span>
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  className={activeTab === 'overview' ? 'nav-item nav-item-active' : 'nav-item'}
+                  onClick={() => setActiveTab('overview')}
+                >
+                  <Database size={17} />
+                  <span>数据概览</span>
+                  {currentFile && <span className="nav-count">{currentFile.columns.length}</span>}
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  className={activeTab === 'chat' ? 'nav-item nav-item-active' : 'nav-item'}
+                  onClick={() => setActiveTab('chat')}
+                >
+                  <MessageSquare size={17} />
+                  <span>对话分析</span>
+                  {chatItems.length > 0 && (
+                    <span className="nav-count">
+                      {chatItems.filter((i) => i.kind === 'user').length}
+                    </span>
+                  )}
+                </button>
+              </li>
+            </ul>
+          </nav>
+
+          <div className="sidebar-footer">
+            <div className="sidebar-status-title">运行状态</div>
+            <div className="sidebar-status-desc">
+              直连本地 FastAPI 与 DuckDB 只读引擎。
+              {demoMode ? ' 已开启演示辅助入口（测试集载入与边界演示）。' : ''}
+            </div>
+          </div>
+        </aside>
+
+        <main className="app-main">
+          {activeTab === 'upload' && (
+            <UploadView
+              demoMode={demoMode}
+              currentFile={currentFile}
+              uploading={uploading}
+              uploadError={uploadError}
+              onUploadFile={handleUploadFile}
+              onLoadDemoSample={handleLoadDemoSample}
+              onNavigate={setActiveTab}
+            />
+          )}
+          {activeTab === 'overview' && (
+            <OverviewView currentFile={currentFile} onNavigate={setActiveTab} />
+          )}
+          {activeTab === 'chat' && (
+            <ChatView
+              demoMode={demoMode}
+              currentFile={currentFile}
+              items={chatItems}
+              busy={busy}
+              hasPendingClarification={hasPendingClarification}
+              onSendQuestion={(q) => void handleSendQuestion(q)}
+              onConfirmClarification={(itemId, cId, key, label) =>
+                void handleConfirmClarification(itemId, cId, key, label)
+              }
+              onCancelClarification={handleCancelClarification}
+              onClearChat={() => {
+                setChatItems([]);
+                setSqlDrawer(null);
+              }}
+              onOpenSql={setSqlDrawer}
+              onNavigate={setActiveTab}
+              onLoadDemoSample={handleLoadDemoSample}
+            />
+          )}
+        </main>
+      </div>
+
+      <SqlDrawer payload={sqlDrawer} onClose={() => setSqlDrawer(null)} />
+    </div>
+  );
+}
+
+export default App;
