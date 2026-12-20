@@ -13,6 +13,7 @@ htmlcov/
 node_modules/
 dist/
 build/
+*.tsbuildinfo
 
 # Local secrets and user data
 .env
