@@ -20,6 +20,7 @@ interface UploadViewProps {
   uploadError: ApiErrorResponse | null;
   onUploadFile: (file: File) => Promise<void>;
   onLoadDemoSample: () => Promise<void>;
+  onLoadDemoTimeSample: () => Promise<void>;
   onNavigate: (tab: 'overview' | 'chat') => void;
 }
 
@@ -39,6 +40,7 @@ export function UploadView({
   uploadError,
   onUploadFile,
   onLoadDemoSample,
+  onLoadDemoTimeSample,
   onNavigate,
 }: UploadViewProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -71,19 +73,30 @@ export function UploadView({
         <div>
           <h1>上传数据</h1>
           <p className="page-subtitle">
-            上传一张销售订单 CSV 表，系统在本地内存 DuckDB 中解析字段与类型，不向云端发送原始数据行。
+            上传一张单表 CSV（销售订单或时间统计等），系统在本地内存 DuckDB 中解析字段与类型，不向云端发送原始数据行。
           </p>
         </div>
         {demoMode && (
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={uploading}
-            onClick={() => void onLoadDemoSample()}
-          >
-            <Sparkles size={16} />
-            一键载入测试数据集
-          </button>
+          <div className="header-actions">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={uploading}
+              onClick={() => void onLoadDemoSample()}
+            >
+              <Sparkles size={16} />
+              载入销售样例
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={uploading}
+              onClick={() => void onLoadDemoTimeSample()}
+            >
+              <Sparkles size={16} />
+              载入时间样例
+            </button>
+          </div>
         )}
       </div>
 
@@ -251,12 +264,12 @@ export function UploadView({
           <h3>快速开始指南</h3>
           <ol className="guide-steps">
             <li>
-              上传仓库内置的样例数据 <code>data/sample_sales.csv</code>（12 行、8
-              列），或你自己的销售订单 CSV 文件。
+              上传 <code>data/sample_sales.csv</code>（销售订单）或 <code>data/sample_time.csv</code>
+              （起止时间），也可以上传你自己的单表 CSV。
             </li>
             <li>在“数据概览”确认系统推断的文本、数值、日期字段类型及任何解析警告。</li>
             <li>
-              进入“对话分析”用中文提问，如遇“销量”或订单状态口径歧义先确认选项，再查看表格、ECharts
+              进入“对话分析”选择 Agent 工具分析或经典 SQL 问答；需要时先确认口径，再查看表格、ECharts
               图表与只读 SQL 依据。
             </li>
           </ol>

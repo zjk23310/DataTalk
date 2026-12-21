@@ -80,4 +80,51 @@ describe('chartUtils', () => {
     expect(csv.startsWith('\uFEFF')).toBe(true);
     expect(csv).toContain('"含,逗号""引号"""');
   });
+
+  it('combines multiple dimensions for agent value-shaped results', () => {
+    const spec = inferChartSpec(
+      ['duration_date', '应用', 'value'],
+      [
+        ['2026-01-01', '浏览器', 150],
+        ['2026-01-01', '编辑器', 60],
+        ['2026-01-02', '浏览器', 30],
+      ],
+      undefined,
+      true,
+    );
+    expect(spec).not.toBeNull();
+    expect(spec?.xAxisName).toBe('duration_date · 应用');
+    expect(spec?.categories).toEqual([
+      '2026-01-01 · 浏览器',
+      '2026-01-01 · 编辑器',
+      '2026-01-02 · 浏览器',
+    ]);
+    expect(spec?.recommended).toBe('bar');
+    expect(spec?.series[0].values).toEqual([150, 60, 30]);
+  });
+
+  it('recommends a line chart for a single time dimension with value-shaped result', () => {
+    const spec = inferChartSpec(
+      ['duration_date', 'value'],
+      [
+        ['2026-01-01', 150],
+        ['2026-01-02', 30],
+      ],
+      undefined,
+      true,
+    );
+    expect(spec?.recommended).toBe('line');
+    expect(spec?.categories).toEqual(['2026-01-01', '2026-01-02']);
+    expect(spec?.series[0].name).toBe('value');
+  });
+
+  it('highlights agent SQL keywords and functions', () => {
+    const tokens = tokenizeSqlLine(
+      'WITH "filtered" AS (...) SELECT UNNEST(RANGE(0, 3)), EPOCH(x)',
+    );
+    expect(tokens.some((t) => t.type === 'keyword' && t.text === 'WITH')).toBe(true);
+    expect(tokens.some((t) => t.type === 'function' && t.text === 'UNNEST')).toBe(true);
+    expect(tokens.some((t) => t.type === 'function' && t.text === 'RANGE')).toBe(true);
+    expect(tokens.some((t) => t.type === 'function' && t.text === 'EPOCH')).toBe(true);
+  });
 });

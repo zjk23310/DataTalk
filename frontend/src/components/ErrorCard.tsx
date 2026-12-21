@@ -14,6 +14,7 @@ interface ErrorCardProps {
   originalQuestion: string;
   error: ApiErrorResponse;
   columns: ColumnInfo[];
+  examples?: string[];
   onRetry: (question: string) => void;
   onSelectExample: (question: string) => void;
   onGoUpload: () => void;
@@ -24,6 +25,7 @@ export function ErrorCard({
   originalQuestion,
   error,
   columns,
+  examples,
   onRetry,
   onSelectExample,
   onGoUpload,
@@ -82,7 +84,7 @@ export function ErrorCard({
         <div className="error-extra-block">
           <div className="error-extra-label">可尝试的示例问题：</div>
           <div className="quick-chip-row">
-            {EXAMPLE_QUESTIONS.slice(0, 3).map((q) => (
+            {(examples && examples.length > 0 ? examples : EXAMPLE_QUESTIONS).slice(0, 3).map((q) => (
               <button
                 key={q}
                 type="button"
