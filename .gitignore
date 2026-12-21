@@ -23,6 +23,8 @@ build/
 *.duckdb.wal
 *.sqlite
 *.sqlite3
+*.sqlite-*
+*.sqlite3-*
 uploads/
 
 # Editors and OS

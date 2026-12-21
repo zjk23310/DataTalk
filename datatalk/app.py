@@ -1,4 +1,4 @@
-"""Local FastAPI entry point. Run a single worker for the in-memory file store."""
+"""Local FastAPI entry point. Run a single worker: current-file state is in memory."""
 
 from pathlib import Path
 from typing import Literal
@@ -15,8 +15,10 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 from .agent_api import router as agent_router
 from .data_service import upload_csv
 from .errors import DataError
+from .history import get_store
 from .ingestion import MAX_FILE_BYTES, TOO_LARGE
 from .question_api import router as question_router
+from .session_api import router as session_router
 
 app = FastAPI(title="DataTalk")
 app.add_middleware(
@@ -27,11 +29,12 @@ app.add_middleware(
         "http://127.0.0.1:4173",
         "http://localhost:4173",
     ],
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type"],
 )
 app.include_router(question_router)
 app.include_router(agent_router)
+app.include_router(session_router)
 MAX_REQUEST_BYTES = MAX_FILE_BYTES + 64 * 1024
 
 
@@ -89,6 +92,10 @@ _UPLOAD_BODY = {"requestBody": {"required": True, "content": {
 }}}
 
 
+def _upload_and_persist(filename: str, content: bytes) -> dict:
+    return upload_csv(filename, content, persist=get_store().save_upload)
+
+
 @app.post("/api/files", response_model=FileInfo, openapi_extra=_UPLOAD_BODY,
           responses={400: {"model": UploadError}, 413: {"model": UploadError}})
 async def upload_file(request: Request):
@@ -113,7 +120,7 @@ async def upload_file(request: Request):
         content = await file.read(MAX_FILE_BYTES + 1)
     finally:
         await form.close()
-    return await run_in_threadpool(upload_csv, file.filename, content)
+    return await run_in_threadpool(_upload_and_persist, file.filename, content)
 
 
 _FRONTEND_DIST = Path(__file__).resolve().parents[1] / "frontend" / "dist"

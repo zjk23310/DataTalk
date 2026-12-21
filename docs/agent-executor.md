@@ -151,7 +151,7 @@ result = execute_plan(file_id, plan)
 ## 暂不支持与已知限制
 
 - 多表比较、预测和任意代码执行；
-- 前端、SQLite 历史记录和持久化会话（当前最小后端只在单进程内存中保存澄清状态）；
+- 前端；本执行器不负责 SQLite 历史记录和持久化会话（见 [历史会话](history-sessions.md)；旧 `/api/agent/questions` 的澄清状态仍在单进程内存中）；
 - `UTC`、`Asia/Shanghai` 之外的时区，夏令时，以及按偏移换算时区；带偏移文本会被识别并跳过，而不是换算；
 - 按计算出的 `duration_seconds` 分组；
 - 跨天拆分只支持按自然日边界，不支持自定义一天起点；

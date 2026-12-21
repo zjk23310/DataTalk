@@ -4,7 +4,7 @@
 
 ## 项目状态
 
-项目处于原型阶段：已实现 CSV 上传、字段识别、有限范围的口径澄清、SQL 生成和受控 DuckDB 查询，并提供最小提问接口；前端和查询失败后的自动修复尚未实现。
+项目处于原型阶段：已实现 CSV 上传、字段识别、有限范围的口径澄清、SQL 生成、受控 DuckDB 查询、Agent 工具分析，以及单用户历史会话（SQLite 索引 + 持久化 CSV）的后端最小版。网页端历史会话联调尚未合入本分支；多表比较、预测、Android 和部署尚未实现。
 
 ## 原型目标
 
@@ -27,6 +27,7 @@ DataTalk/
     ├── scope.md               # 实现边界与技术路径
     ├── team.md                # 团队分工
     ├── api-draft.md           # 联调接口草案
+    ├── history-sessions.md    # 历史会话与 SQLite/CSV 持久化
     └── evaluation.md          # 测试与实验计划
 ```
 
@@ -65,13 +66,25 @@ python -m datatalk '哪个商品销量最高？'
 
 命令行使用固定样例结构；HTTP 接口使用上传文件解析得到的结构，表名为 `sales`。模型请求只发送问题、表名、字段名及类型和已确认口径，**不发送 CSV 数据行**。问题和字段名本身也可能含敏感信息。
 
-HTTP 联调方式：安装 `requirements.txt` 后运行 `.venv\Scripts\python.exe -m uvicorn datatalk.app:app --host 127.0.0.1 --port 8000 --workers 1`，通过 `/docs` 上传文件，再调用 `/api/questions`。Agent 计划、连续澄清和执行流程通过 `POST /api/agent/questions` 提供，旧的 `/api/questions` 保持不变。具体请求、澄清选项和错误见 [接口草案](docs/api-draft.md)。单进程存储上传和澄清状态，服务重启后需重新上传。生成的 SQL 经有限口径检查及 B 的安全检查后才会执行，仍须评估结果正确性；SQL 执行失败后的自动修复属于后续工作。真实模型复测见 [澄清口径复测](docs/clarification-retest.md)。
+HTTP 联调方式：安装 `requirements.txt` 后运行 `.venv\Scripts\python.exe -m uvicorn datatalk.app:app --host 127.0.0.1 --port 8000 --workers 1`，通过 `/docs` 上传文件，再调用 `/api/questions`。Agent 计划、连续澄清和执行流程通过 `POST /api/agent/questions` 提供，旧的 `/api/questions` 保持不变。具体请求、澄清选项和错误见 [接口草案](docs/api-draft.md)。旧的 `/api/questions` 与 `/api/agent/questions` 仍使用单进程内存状态，服务重启后需重新上传；历史会话接口 `/api/sessions` 会把原始 CSV 和会话持久化，重启后可继续，见 [历史会话](docs/history-sessions.md)。生成的 SQL 经有限口径检查及 B 的安全检查后才会执行，仍须评估结果正确性；SQL 执行失败后的自动修复属于后续工作。真实模型复测见 [澄清口径复测](docs/clarification-retest.md)。
+
+## 历史会话（后端最小版）
+
+本分支提供单用户历史会话后端，未接入网页端：
+
+- `POST /api/sessions` 从已上传的 `file_id` 创建会话；`GET /api/sessions` 查看列表；`GET /api/sessions/{session_id}` 打开并回看问题、确认口径、结果和 SQL。
+- `POST /api/sessions/{session_id}/questions` 在会话中首次提问或继续澄清；`DELETE /api/sessions/{session_id}` 删除会话。
+- 原始 CSV 默认保存在 `uploads/files/<file_id>.csv`，SQLite 默认保存在 `uploads/history.sqlite3`；可用环境变量 `DATATALK_DATA_DIR` 修改目录。两个位置都已忽略提交。
+- 服务重启后，历史列表和详情可读；继续提问会从磁盘重新载入 CSV。文件缺失时详情仍可打开并提示重新上传；内容变化会通过 SHA-256 校验发现。待确认澄清状态也会保存，重启后可在 15 分钟内继续。
+- 请求和响应示例、存储结构与测试范围见 [历史会话](docs/history-sessions.md) 和 [接口草案](docs/api-draft.md)。当前分支未修改前端页面。
 
 离线验证（使用本地模拟模型响应，不验证真实模型效果）：
 
 ```powershell
 .venv\Scripts\python.exe -m pytest -q tests
 ```
+
+测试使用临时 `DATATALK_DATA_DIR`，覆盖历史会话重启恢复、连续澄清恢复、文件缺失和内容变化等场景，不会在仓库中生成 SQLite 数据库或上传文件。
 
 技术方向暂定为 FastAPI、DuckDB 和 ECharts；对话流程可使用 LangGraph 或简单 Python 状态流程，最终选择以 PoC 和团队决策为准。
 

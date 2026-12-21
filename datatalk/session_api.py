@@ -1,0 +1,269 @@
+"""Persistent single-user history sessions backed by SQLite and CSV files."""
+
+from datetime import datetime, timedelta, timezone
+from threading import Lock
+from uuid import uuid4
+
+from fastapi import APIRouter
+from pydantic import BaseModel, ConfigDict, Field
+
+from .agent_executor import execute_plan
+from .agent_planner import PlanValidationError, plan_analysis
+from .config import load_config
+from .data_service import activate_file, get_schema
+from .errors import DataError
+from .history import CLARIFICATION_TTL_SECONDS, get_store
+from .sql_generator import GenerationError, ModelRefusal, ModelTimeout
+
+router = APIRouter()
+_question_lock = Lock()
+
+
+class SessionCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    file_id: str = Field(min_length=1, max_length=128)
+    title: str | None = Field(default=None, max_length=200)
+
+
+class SessionQuestionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question: str | None = Field(default=None, max_length=2000)
+    clarification_id: str | None = Field(default=None, min_length=1, max_length=128)
+    choice: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(value: datetime) -> str:
+    return value.isoformat(timespec="microseconds")
+
+
+def _expired(value: str | None) -> bool:
+    if not value:
+        return True
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return True
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed <= _now()
+
+
+def _planner(question, schema, *, confirmed=None, pending_plan=None) -> dict:
+    if pending_plan is None:
+        config = load_config()
+        endpoint = config["DATATALK_LLM_ENDPOINT"]
+        model = config["DATATALK_LLM_MODEL"]
+        api_key = config["DATATALK_LLM_API_KEY"]
+    else:
+        # Continuing a saved clarification only re-validates the server-side
+        # plan; it must not need the model configuration again.
+        endpoint = model = api_key = ""
+    return plan_analysis(
+        question,
+        schema,
+        endpoint=endpoint,
+        model=model,
+        api_key=api_key,
+        confirmed=confirmed,
+        pending_plan=pending_plan,
+    )
+
+
+def _business_error(message_id: str, session_id: str, code: str, message: str, store, answers: dict) -> dict:
+    store.update_message_error(message_id, session_id, code, message, answers=answers)
+    return {
+        "status": "error",
+        "message_id": message_id,
+        "session_id": session_id,
+        "code": code,
+        "message": message,
+    }
+
+
+def _handle_flow_exception(exc, *, message_id: str, session_id: str, answers: dict, store):
+    if isinstance(exc, ModelRefusal):
+        if exc.code == "POLICY_DENIED":
+            store.update_message_error(message_id, session_id, exc.code, str(exc), answers=answers)
+            raise DataError(exc.code, str(exc), 403) from None
+        return _business_error(message_id, session_id, exc.code, str(exc), store, answers)
+    if isinstance(exc, PlanValidationError):
+        return _business_error(message_id, session_id, "NOT_ANALYZABLE", str(exc), store, answers)
+    if isinstance(exc, ModelTimeout):
+        message = "模型请求超时，请稍后重试。"
+        store.update_message_error(message_id, session_id, "TIMEOUT", message, answers=answers)
+        raise DataError("TIMEOUT", message, 408) from None
+    if isinstance(exc, DataError):
+        store.update_message_error(message_id, session_id, exc.code, exc.message, answers=answers)
+        raise exc
+    if isinstance(exc, (GenerationError, ValueError, OSError, UnicodeError)):
+        message = "模型调用失败或配置不正确，请检查配置后重试。"
+        store.update_message_error(message_id, session_id, "DEPENDENCY_UNAVAILABLE", message, answers=answers)
+        raise DataError("DEPENDENCY_UNAVAILABLE", message, 503) from None
+    store.update_message_error(
+        message_id, session_id, "DEPENDENCY_UNAVAILABLE", "分析失败，请稍后重试。", answers=answers,
+    )
+    raise DataError("DEPENDENCY_UNAVAILABLE", "分析失败，请稍后重试。", 503) from exc
+
+
+def _process_plan_result(session_id: str, message_id: str, file_id: str, result: dict, answers: dict, store) -> dict:
+    if result["status"] == "clarification_required":
+        token = uuid4().hex
+        expires_at = _iso(_now() + timedelta(seconds=CLARIFICATION_TTL_SECONDS))
+        options = dict(result["options"])
+        store.update_message_clarification(
+            message_id,
+            session_id,
+            clarification_id=token,
+            rule_id=result["id"],
+            question=result["question"],
+            options=options,
+            expires_at=expires_at,
+            pending_plan=result["pending_plan"],
+            answers=answers,
+        )
+        return {
+            "status": "clarification_required",
+            "message_id": message_id,
+            "session_id": session_id,
+            "clarification_id": token,
+            "id": result["id"],
+            "question": result["question"],
+            "options": options,
+            "expires_at": expires_at,
+        }
+    response = execute_plan(file_id, result)
+    response = {
+        **response,
+        "message_id": message_id,
+        "session_id": session_id,
+        "clarifications": dict(result.get("confirmed", {})),
+        "plan": result,
+    }
+    store.update_message_success(message_id, session_id, response, answers)
+    return response
+
+
+def _load_and_activate(session: dict, store) -> tuple[str, dict]:
+    file_id = session["file"]["file_id"]
+    record, content = store.read_file(file_id)
+    try:
+        activate_file(file_id, record["filename"], content)
+    except DataError as exc:
+        raise DataError("INVALID_ARGUMENT", f"会话关联的 CSV 文件无法读取：{exc.message}", 409) from None
+    return file_id, record
+
+
+def _ask_initial(session_id: str, session: dict, question: str, store) -> dict:
+    message_id = store.add_message(session_id, question)
+    answers: dict = {}
+    try:
+        file_id, _ = _load_and_activate(session, store)
+        schema = get_schema(file_id)
+    except DataError as exc:
+        store.update_message_error(message_id, session_id, exc.code, exc.message, answers=answers)
+        raise
+    try:
+        result = _planner(question, schema)
+        return _process_plan_result(session_id, message_id, file_id, result, answers, store)
+    except Exception as exc:
+        return _handle_flow_exception(
+            exc, message_id=message_id, session_id=session_id, answers=answers, store=store,
+        )
+
+
+def _ask_followup(session_id: str, session: dict, request: SessionQuestionRequest, store) -> dict:
+    message = store.get_message_by_clarification(session_id, request.clarification_id)
+    if message is None:
+        raise DataError("INVALID_ARGUMENT", "澄清已失效，请重新提问。", 400)
+    if _expired(message["clarification_expires_at"]):
+        store.update_message_error(
+            message["message_id"], session_id, "INVALID_ARGUMENT", "澄清已过期，请重新提问。",
+            answers=message["answers"],
+        )
+        raise DataError("INVALID_ARGUMENT", "澄清已过期，请重新提问。", 400)
+    if request.question is not None and request.question.strip() != message["question"]:
+        raise DataError("INVALID_ARGUMENT", "澄清与原问题不匹配。", 400)
+    if not request.choice or request.choice not in message["clarification_options"]:
+        raise DataError("INVALID_ARGUMENT", "无效的澄清选项。", 400)
+    rule_id = message["clarification_rule"]
+    pending_plan = message["pending_plan"]
+    if not rule_id or not isinstance(pending_plan, dict):
+        store.update_message_error(
+            message["message_id"], session_id, "INVALID_ARGUMENT", "澄清状态无效，请重新提问。",
+            answers=message["answers"],
+        )
+        raise DataError("INVALID_ARGUMENT", "澄清状态无效，请重新提问。", 400)
+    answers = {**message["answers"], rule_id: request.choice}
+    try:
+        file_id, _ = _load_and_activate(session, store)
+        schema = get_schema(file_id)
+    except DataError as exc:
+        store.update_message_error(
+            message["message_id"], session_id, exc.code, exc.message, answers=answers,
+        )
+        raise
+    try:
+        result = _planner(
+            message["question"], schema, confirmed=answers, pending_plan=pending_plan,
+        )
+        return _process_plan_result(
+            session_id, message["message_id"], file_id, result, answers, store,
+        )
+    except Exception as exc:
+        return _handle_flow_exception(
+            exc, message_id=message["message_id"], session_id=session_id,
+            answers=answers, store=store,
+        )
+
+
+def _ask_session_question(session_id: str, request: SessionQuestionRequest) -> dict:
+    store = get_store()
+    session = store.get_session_file(session_id)
+    if session is None:
+        raise DataError("INVALID_ARGUMENT", "历史会话不存在或已删除。", 404)
+    if request.clarification_id:
+        if not request.choice:
+            raise DataError("INVALID_ARGUMENT", "请选择澄清选项。", 400)
+        return _ask_followup(session_id, session, request, store)
+    if request.choice is not None:
+        raise DataError("INVALID_ARGUMENT", "请提供澄清标识后再选择选项。", 400)
+    if not request.question or not request.question.strip():
+        raise DataError("INVALID_ARGUMENT", "请输入问题。", 400)
+    return _ask_initial(session_id, session, request.question.strip(), store)
+
+
+@router.post("/api/sessions")
+def create_session(request: SessionCreateRequest) -> dict:
+    return get_store().create_session(request.file_id, request.title)
+
+
+@router.get("/api/sessions")
+def list_sessions() -> dict:
+    return {"sessions": get_store().list_sessions()}
+
+
+@router.get("/api/sessions/{session_id}")
+def get_session(session_id: str) -> dict:
+    session = get_store().get_session(session_id, verify_hash=True)
+    if session is None:
+        raise DataError("INVALID_ARGUMENT", "历史会话不存在或已删除。", 404)
+    return session
+
+
+@router.delete("/api/sessions/{session_id}")
+def delete_session(session_id: str) -> dict:
+    with _question_lock:
+        result = get_store().delete_session(session_id)
+    if result is None:
+        raise DataError("INVALID_ARGUMENT", "历史会话不存在或已删除。", 404)
+    return {"status": "success", **result}
+
+
+@router.post("/api/sessions/{session_id}/questions")
+def ask_session_question(session_id: str, request: SessionQuestionRequest) -> dict:
+    with _question_lock:
+        return _ask_session_question(session_id, request)

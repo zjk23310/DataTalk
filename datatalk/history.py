@@ -1,0 +1,589 @@
+"""SQLite index and persistent CSV files for single-user history sessions."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+from threading import Lock
+from uuid import uuid4
+
+from .errors import DataError
+
+CLARIFICATION_TTL_SECONDS = 15 * 60
+_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS files (
+    file_id TEXT PRIMARY KEY,
+    filename TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    row_count INTEGER NOT NULL,
+    columns_json TEXT NOT NULL,
+    warnings_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    session_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    file_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (file_id) REFERENCES files(file_id)
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+    message_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    question TEXT NOT NULL,
+    status TEXT NOT NULL,
+    clarification_id TEXT UNIQUE,
+    clarification_rule TEXT,
+    clarification_question TEXT,
+    clarification_options_json TEXT,
+    clarification_expires_at TEXT,
+    pending_plan_json TEXT,
+    answers_json TEXT,
+    result_json TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);
+"""
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(value: datetime) -> str:
+    return value.isoformat(timespec="microseconds")
+
+
+def _parse_iso(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+class HistoryStore:
+    """One SQLite database plus a directory of raw CSV files."""
+
+    def __init__(self, root: Path):
+        self.root = Path(root)
+        self.db_path = self.root / "history.sqlite3"
+        self.files_dir = self.root / "files"
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.files_dir.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+        self._recover_interrupted_messages()
+
+    @contextmanager
+    def _connect(self):
+        connection = sqlite3.connect(self.db_path, timeout=10)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        try:
+            yield connection
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def _init_schema(self) -> None:
+        with self._connect() as connection:
+            connection.executescript(_SCHEMA)
+
+    def _recover_interrupted_messages(self) -> None:
+        # Only initial planning left a message in 'pending'. A new process means
+        # no request can still be working on it.
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE messages SET status = 'error', error_code = ?, error_message = ?, "
+                "updated_at = ? WHERE status = 'pending'",
+                ("DEPENDENCY_UNAVAILABLE", "上次分析任务未完成，请重新提问。", _iso(_now())),
+            )
+
+    def _file_path(self, file_id: str) -> Path:
+        if not isinstance(file_id, str) or not _ID_RE.fullmatch(file_id):
+            raise DataError("INVALID_ARGUMENT", "文件标识无效。")
+        return self.files_dir / f"{file_id}.csv"
+
+    def save_upload(self, file_id: str, metadata: dict, content: bytes) -> None:
+        """Persist the raw CSV and its public metadata after a successful upload."""
+        path = self._file_path(file_id)
+        temp_path = self.files_dir / f".{file_id}.{uuid4().hex}.tmp"
+        now = _iso(_now())
+        digest = hashlib.sha256(content).hexdigest()
+        try:
+            temp_path.write_bytes(content)
+            with self._connect() as connection:
+                connection.execute(
+                    "INSERT INTO files (file_id, filename, sha256, size_bytes, row_count, "
+                    "columns_json, warnings_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        file_id,
+                        metadata.get("filename", ""),
+                        digest,
+                        len(content),
+                        int(metadata.get("row_count", 0)),
+                        json.dumps(metadata.get("columns", []), ensure_ascii=False),
+                        json.dumps(metadata.get("warnings", []), ensure_ascii=False),
+                        now,
+                    ),
+                )
+            try:
+                os.replace(temp_path, path)
+            except OSError as exc:
+                temp_path.unlink(missing_ok=True)
+                with self._connect() as connection:
+                    connection.execute("DELETE FROM files WHERE file_id = ?", (file_id,))
+                raise DataError(
+                    "DEPENDENCY_UNAVAILABLE", "保存上传 CSV 失败，请检查服务器存储目录。", 503,
+                ) from exc
+        except DataError:
+            temp_path.unlink(missing_ok=True)
+            raise
+        except sqlite3.IntegrityError as exc:
+            temp_path.unlink(missing_ok=True)
+            raise DataError("INVALID_ARGUMENT", "文件标识冲突，请重新上传。", 409) from exc
+        except (OSError, sqlite3.Error) as exc:
+            temp_path.unlink(missing_ok=True)
+            raise DataError(
+                "DEPENDENCY_UNAVAILABLE", "保存上传 CSV 失败，请检查服务器存储目录。", 503,
+            ) from exc
+
+    def get_file(self, file_id: str) -> dict | None:
+        with self._connect() as connection:
+            row = connection.execute("SELECT * FROM files WHERE file_id = ?", (file_id,)).fetchone()
+        return self._file_record(row) if row is not None else None
+
+    def _file_record(self, row: sqlite3.Row) -> dict:
+        return {
+            "file_id": row["file_id"],
+            "filename": row["filename"],
+            "sha256": row["sha256"],
+            "size_bytes": row["size_bytes"],
+            "row_count": row["row_count"],
+            "columns": json.loads(row["columns_json"]),
+            "warnings": json.loads(row["warnings_json"]),
+            "created_at": row["created_at"],
+        }
+
+    def file_status(self, record: dict, *, verify_hash: bool = False) -> dict:
+        try:
+            path = self._file_path(record["file_id"])
+        except DataError:
+            return {"available": False, "message": "关联的 CSV 文件标识无效，无法继续分析。", "reason": "invalid"}
+        if not path.is_file():
+            return {
+                "available": False,
+                "message": "关联的 CSV 文件缺失，无法继续分析，请重新上传该 CSV。",
+                "reason": "missing",
+            }
+        try:
+            stat = path.stat()
+        except OSError:
+            return {
+                "available": False,
+                "message": "关联的 CSV 文件无法读取，请重新上传该 CSV。",
+                "reason": "unreadable",
+            }
+        if stat.st_size != record["size_bytes"]:
+            return {
+                "available": False,
+                "message": "关联的 CSV 文件大小已变化，无法继续分析，请重新上传该 CSV。",
+                "reason": "changed",
+            }
+        if verify_hash:
+            try:
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            except OSError:
+                return {
+                    "available": False,
+                    "message": "关联的 CSV 文件无法读取，请重新上传该 CSV。",
+                    "reason": "unreadable",
+                }
+            if digest != record["sha256"]:
+                return {
+                    "available": False,
+                    "message": "关联的 CSV 文件内容已变化或损坏，无法继续分析，请重新上传该 CSV。",
+                    "reason": "changed",
+                }
+        return {"available": True, "message": "", "reason": ""}
+
+    def read_file(self, file_id: str) -> tuple[dict, bytes]:
+        record = self.get_file(file_id)
+        if record is None:
+            raise DataError("INVALID_ARGUMENT", "CSV 文件记录不存在，请重新上传。", 404)
+        try:
+            content = self._file_path(file_id).read_bytes()
+        except FileNotFoundError:
+            raise DataError(
+                "INVALID_ARGUMENT", "关联的 CSV 文件缺失，无法继续分析，请重新上传该 CSV。", 404,
+            ) from None
+        except OSError:
+            raise DataError(
+                "INVALID_ARGUMENT", "关联的 CSV 文件无法读取，请重新上传该 CSV。", 409,
+            ) from None
+        if len(content) != record["size_bytes"] or hashlib.sha256(content).hexdigest() != record["sha256"]:
+            raise DataError(
+                "INVALID_ARGUMENT", "关联的 CSV 文件内容已变化或损坏，无法继续分析，请重新上传该 CSV。", 409,
+            )
+        return record, content
+
+    def create_session(self, file_id: str, title: str | None = None) -> dict:
+        record = self.get_file(file_id)
+        if record is None:
+            raise DataError("INVALID_ARGUMENT", "文件不存在或尚未保存，请先上传 CSV。", 404)
+        status = self.file_status(record, verify_hash=True)
+        if not status["available"]:
+            raise DataError("INVALID_ARGUMENT", status["message"], 404 if status["reason"] == "missing" else 409)
+        now = _iso(_now())
+        session_id = uuid4().hex
+        session_title = (title or record["filename"]).strip()[:200] or record["filename"]
+        with self._connect() as connection:
+            connection.execute(
+                "INSERT INTO sessions (session_id, title, file_id, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (session_id, session_title, file_id, now, now),
+            )
+        session = self.get_session(session_id, verify_hash=False)
+        if session is None:
+            raise DataError("DEPENDENCY_UNAVAILABLE", "创建历史会话失败，请稍后重试。", 503)
+        return session
+
+    def list_sessions(self) -> list[dict]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT s.session_id, s.title, s.file_id, s.created_at, s.updated_at, "
+                "f.filename, f.sha256, f.size_bytes, f.row_count, f.columns_json, f.warnings_json, "
+                "f.created_at AS file_created_at, "
+                "(SELECT COUNT(*) FROM messages m WHERE m.session_id = s.session_id) AS message_count, "
+                "(SELECT m.question FROM messages m WHERE m.session_id = s.session_id "
+                " ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS last_question "
+                "FROM sessions s JOIN files f ON f.file_id = s.file_id "
+                "ORDER BY s.updated_at DESC, s.rowid DESC"
+            ).fetchall()
+        sessions = []
+        for row in rows:
+            record = {
+                "file_id": row["file_id"],
+                "filename": row["filename"],
+                "sha256": row["sha256"],
+                "size_bytes": row["size_bytes"],
+                "row_count": row["row_count"],
+                "columns": json.loads(row["columns_json"]),
+                "warnings": json.loads(row["warnings_json"]),
+                "created_at": row["file_created_at"],
+            }
+            status = self.file_status(record, verify_hash=False)
+            file_info = self._public_file(record, status)
+            sessions.append({
+                "session_id": row["session_id"],
+                "title": row["title"],
+                "file": file_info,
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+                "message_count": row["message_count"],
+                "last_question": row["last_question"],
+            })
+        return sessions
+
+    def _public_file(self, record: dict, status: dict) -> dict:
+        return {
+            "file_id": record["file_id"],
+            "filename": record["filename"],
+            "row_count": record["row_count"],
+            "columns": record["columns"],
+            "warnings": record["warnings"],
+            "size_bytes": record["size_bytes"],
+            "created_at": record["created_at"],
+            "available": status["available"],
+            "message": status["message"],
+        }
+
+    def get_session_file(self, session_id: str) -> dict | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT s.session_id, s.title, s.file_id, s.created_at, s.updated_at, "
+                "f.filename, f.sha256, f.size_bytes, f.row_count, f.columns_json, f.warnings_json, "
+                "f.created_at AS file_created_at "
+                "FROM sessions s JOIN files f ON f.file_id = s.file_id WHERE s.session_id = ?",
+                (session_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "session_id": row["session_id"],
+            "title": row["title"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "file": {
+                "file_id": row["file_id"],
+                "filename": row["filename"],
+                "sha256": row["sha256"],
+                "size_bytes": row["size_bytes"],
+                "row_count": row["row_count"],
+                "columns": json.loads(row["columns_json"]),
+                "warnings": json.loads(row["warnings_json"]),
+                "created_at": row["file_created_at"],
+            },
+        }
+
+    def get_session(self, session_id: str, *, verify_hash: bool = True) -> dict | None:
+        with self._connect() as connection:
+            session_row = connection.execute(
+                "SELECT s.session_id, s.title, s.file_id, s.created_at, s.updated_at, "
+                "f.filename, f.sha256, f.size_bytes, f.row_count, f.columns_json, f.warnings_json, "
+                "f.created_at AS file_created_at "
+                "FROM sessions s JOIN files f ON f.file_id = s.file_id WHERE s.session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if session_row is None:
+                return None
+            message_rows = connection.execute(
+                "SELECT * FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
+                (session_id,),
+            ).fetchall()
+        record = {
+            "file_id": session_row["file_id"],
+            "filename": session_row["filename"],
+            "sha256": session_row["sha256"],
+            "size_bytes": session_row["size_bytes"],
+            "row_count": session_row["row_count"],
+            "columns": json.loads(session_row["columns_json"]),
+            "warnings": json.loads(session_row["warnings_json"]),
+            "created_at": session_row["file_created_at"],
+        }
+        status = self.file_status(record, verify_hash=verify_hash)
+        return {
+            "session_id": session_row["session_id"],
+            "title": session_row["title"],
+            "created_at": session_row["created_at"],
+            "updated_at": session_row["updated_at"],
+            "file": self._public_file(record, status),
+            "messages": [self._public_message(row) for row in message_rows],
+        }
+
+    @staticmethod
+    def _json(value: str | None, default):
+        if not value:
+            return default
+        try:
+            return json.loads(value)
+        except (TypeError, ValueError):
+            return default
+
+    def _public_message(self, row: sqlite3.Row) -> dict:
+        answers = self._json(row["answers_json"], {})
+        result = self._json(row["result_json"], None)
+        clarification = None
+        if row["clarification_id"] and row["clarification_rule"]:
+            clarification = {
+                "id": row["clarification_rule"],
+                "question": row["clarification_question"] or "",
+                "options": self._json(row["clarification_options_json"], {}),
+                "clarification_id": row["clarification_id"],
+                "expires_at": row["clarification_expires_at"],
+            }
+        error = None
+        if row["error_code"] or row["error_message"]:
+            error = {"code": row["error_code"] or "ERROR", "message": row["error_message"] or ""}
+        return {
+            "message_id": row["message_id"],
+            "question": row["question"],
+            "status": row["status"],
+            "clarification": clarification,
+            "confirmed": answers if isinstance(answers, dict) else {},
+            "result": result,
+            "error": error,
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def get_message_by_clarification(self, session_id: str, clarification_id: str) -> dict | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM messages WHERE session_id = ? AND clarification_id = ?",
+                (session_id, clarification_id),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "message_id": row["message_id"],
+            "session_id": row["session_id"],
+            "question": row["question"],
+            "status": row["status"],
+            "clarification_id": row["clarification_id"],
+            "clarification_rule": row["clarification_rule"],
+            "clarification_question": row["clarification_question"],
+            "clarification_options": self._json(row["clarification_options_json"], {}),
+            "clarification_expires_at": row["clarification_expires_at"],
+            "pending_plan": self._json(row["pending_plan_json"], None),
+            "answers": self._json(row["answers_json"], {}),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def add_message(self, session_id: str, question: str) -> str:
+        message_id = uuid4().hex
+        now = _iso(_now())
+        with self._connect() as connection:
+            connection.execute(
+                "INSERT INTO messages (message_id, session_id, question, status, created_at, updated_at) "
+                "VALUES (?, ?, ?, 'pending', ?, ?)",
+                (message_id, session_id, question, now, now),
+            )
+            connection.execute(
+                "UPDATE sessions SET updated_at = ? WHERE session_id = ?", (now, session_id),
+            )
+        return message_id
+
+    def update_message_clarification(
+        self,
+        message_id: str,
+        session_id: str,
+        *,
+        clarification_id: str,
+        rule_id: str,
+        question: str,
+        options: dict,
+        expires_at: str,
+        pending_plan: dict,
+        answers: dict,
+    ) -> None:
+        now = _iso(_now())
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE messages SET status = 'clarification_required', clarification_id = ?, "
+                "clarification_rule = ?, clarification_question = ?, clarification_options_json = ?, "
+                "clarification_expires_at = ?, pending_plan_json = ?, answers_json = ?, "
+                "result_json = NULL, error_code = NULL, error_message = NULL, updated_at = ? "
+                "WHERE message_id = ?",
+                (
+                    clarification_id, rule_id, question, json.dumps(options, ensure_ascii=False),
+                    expires_at, json.dumps(pending_plan, ensure_ascii=False),
+                    json.dumps(answers, ensure_ascii=False), now, message_id,
+                ),
+            )
+            connection.execute(
+                "UPDATE sessions SET updated_at = ? WHERE session_id = ?", (now, session_id),
+            )
+
+    def update_message_success(
+        self, message_id: str, session_id: str, result: dict, answers: dict,
+    ) -> None:
+        now = _iso(_now())
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE messages SET status = 'success', clarification_id = NULL, "
+                "clarification_rule = NULL, clarification_question = NULL, "
+                "clarification_options_json = NULL, clarification_expires_at = NULL, "
+                "pending_plan_json = NULL, answers_json = ?, result_json = ?, "
+                "error_code = NULL, error_message = NULL, updated_at = ? WHERE message_id = ?",
+                (
+                    json.dumps(answers, ensure_ascii=False),
+                    json.dumps(result, ensure_ascii=False), now, message_id,
+                ),
+            )
+            connection.execute(
+                "UPDATE sessions SET updated_at = ? WHERE session_id = ?", (now, session_id),
+            )
+
+    def update_message_error(
+        self, message_id: str, session_id: str, code: str, message: str,
+        *, answers: dict | None = None,
+    ) -> None:
+        now = _iso(_now())
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE messages SET status = 'error', clarification_id = NULL, "
+                "clarification_rule = NULL, clarification_question = NULL, "
+                "clarification_options_json = NULL, clarification_expires_at = NULL, "
+                "pending_plan_json = NULL, result_json = NULL, error_code = ?, error_message = ?, "
+                "updated_at = ?, answers_json = COALESCE(?, answers_json) WHERE message_id = ?",
+                (
+                    code, message, now,
+                    json.dumps(answers, ensure_ascii=False) if answers is not None else None,
+                    message_id,
+                ),
+            )
+            connection.execute(
+                "UPDATE sessions SET updated_at = ? WHERE session_id = ?", (now, session_id),
+            )
+
+    def delete_session(self, session_id: str) -> dict | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT file_id FROM sessions WHERE session_id = ?", (session_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            file_id = row["file_id"]
+            connection.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+            connection.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+            remaining = connection.execute(
+                "SELECT COUNT(*) FROM sessions WHERE file_id = ?", (file_id,),
+            ).fetchone()[0]
+            file_deleted = False
+            if remaining == 0:
+                connection.execute("DELETE FROM files WHERE file_id = ?", (file_id,))
+                file_deleted = True
+        if file_deleted:
+            try:
+                self._file_path(file_id).unlink(missing_ok=True)
+            except (OSError, DataError):
+                pass
+        return {"session_id": session_id, "file_id": file_id, "file_deleted": file_deleted}
+
+
+def default_data_dir() -> Path:
+    override = os.environ.get("DATATALK_DATA_DIR")
+    if override:
+        return Path(override)
+    return Path(__file__).resolve().parent.parent / "uploads"
+
+
+_store: HistoryStore | None = None
+_store_lock = Lock()
+
+
+def get_store() -> HistoryStore:
+    global _store
+    with _store_lock:
+        if _store is None:
+            try:
+                _store = HistoryStore(default_data_dir())
+            except (OSError, sqlite3.Error) as exc:
+                raise DataError(
+                    "DEPENDENCY_UNAVAILABLE", "初始化历史会话存储失败，请检查服务器存储目录。", 503,
+                ) from exc
+        return _store
+
+
+def reset_store() -> None:
+    """Tests replace the singleton when switching temporary data directories."""
+    global _store
+    with _store_lock:
+        _store = None
