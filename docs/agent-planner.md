@@ -2,7 +2,7 @@
 
 ## 当前进度
 
-`datatalk.agent_planner.plan_analysis` 根据问题和 `TableSchema` 让模型提出最多五步有序计划，并校验工具、字段、步骤顺序与参数；需要时返回澄清。**当前只输出计划，不执行工具、不读取 CSV、不接入 `/api/questions`，也没有实现多表比较或预测。**旧销售查询流程不受影响。
+`datatalk.agent_planner.plan_analysis` 根据问题和 `TableSchema` 让模型提出最多五步有序计划，并校验工具、字段、步骤顺序与参数；需要时返回澄清。规划器只输出计划、不读取 CSV；执行由 `datatalk.agent_executor.execute_plan` 实现最小版本，详见 [执行器接口](agent-executor.md)。**两者均未接入 `/api/questions`，也没有实现时间差、多表比较或预测，旧销售查询流程不受影响。**
 
 仅发送用户问题、表名和字段名/类型，不发送 CSV 行或查询结果；问题和字段名本身也可能敏感。模型结果是建议，即使计划通过校验也不能证明数据含义或最终结果正确。
 
@@ -43,7 +43,7 @@
 
 **B：授权与执行。**提供已授权数据集及准确 schema；接收绑定用户、文件版本、问题与澄清状态的计划，在执行前独立重新验证白名单、参数、字段与权限；使用受控入口计算，限制时间、内存、结果大小并返回稳定错误。SQL 必须经过现有只读安全校验，不能直接拼接模型文本，也不能把客户端计划当作授权。
 
-未来调用形式由双方确定，示意为 `execute_plan(file_id, validated_plan, user_context)`，但**该函数目前不存在**。B 返回结构建议包含 `status`、`columns`、`rows`、`source`、实际口径、受控错误码；数值类型、单位、空值、排序、溢出和脱敏规则在实现前共同冻结。
+调用形式已按最小版本落地为 `datatalk.agent_executor.execute_plan(file_id, plan)`，目前仅支持当前单个 CSV 的 `filter`、`aggregate`、`sort`、`limit`，不含时间差、多表、预测或 HTTP 接口，详见 [执行器接口](agent-executor.md)。成功返回 `status`、`columns`、`rows`、`source`、`sql` 和 `message`；失败时抛出带受控错误码和中文说明的 `DataError`。数值类型、单位、空值、排序、溢出和脱敏规则仍需在后续扩展前共同冻结。
 
 对起止时间，需要约定时区及夏令时、非法时间、跨天拆分、负时长、数据重叠和结果单位。若选择 `union`（合并重叠），如何按应用和日期分组必须有明确数学定义；B 尚未实现时不得声称支持。已有时长列的记录粒度、重复和重叠仍需确认，不能直接称为不重复的总活跃时间。
 
