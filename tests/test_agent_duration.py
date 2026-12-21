@@ -208,7 +208,7 @@ def test_offset_text_is_skipped_not_silently_parsed(start, end):
     file_id = upload_csv("offset.csv", f"应用,开始时间,结束时间\nA,{start},{end}\n".encode())["file_id"]
     result = execute_plan(file_id, make_plan([calculate_duration(), aggregate(["应用"])], CONFIRMED))
     assert result["rows"] == []
-    assert result["message"] == "已跳过 1 条带时区偏移的时间记录。 该查询条件下无数据。"
+    assert result["message"] == "已跳过 1 条带时区信息的时间记录。 该查询条件下无数据。"
 
 
 def test_offset_free_text_is_computed_normally():
@@ -228,6 +228,31 @@ def test_mixed_offset_input_reports_counts_and_computes_only_normal_rows(offset_
     ))
     assert result["rows"] == [["正常B", 90.0], ["正常A", 60.0]]
     assert result["message"] == (
-        "已跳过 6 条带时区偏移的时间记录、2 条空值或无法解析的时间记录、"
+        "已跳过 6 条带时区信息的时间记录、2 条空值或无法解析的时间记录、"
         "1 条结束早于开始的记录。"
     )
+
+
+@pytest.mark.parametrize("start,end", [
+    ("2026-01-01 09:00:00 UTC", "2026-01-01 10:00:00 Asia/Shanghai"),
+    ("2026-01-01 09:00:00 GMT", "2026-01-01 10:00:00"),
+    ("2026-01-01 09:00:00", "2026-01-01 10:00:00 America/New_York"),
+    ("2026-01-01 09:00:00 Etc/GMT+8", "2026-01-01 10:00:00"),
+])
+def test_named_timezone_is_skipped_and_reported(start, end):
+    file_id = upload_csv("named.csv", f"应用,开始时间,结束时间\nA,{start},{end}\n".encode())["file_id"]
+    result = execute_plan(file_id, make_plan([calculate_duration(), aggregate(["应用"])], CONFIRMED))
+    assert result["rows"] == []
+    assert result["message"] == "已跳过 1 条带时区信息的时间记录。 该查询条件下无数据。"
+
+
+def test_mixed_named_timezone_and_unrecognized_input_are_not_silently_cast():
+    csv = ("应用,开始时间,结束时间\n"
+           "有效,2026-01-01 09:00:00,2026-01-01 10:00:00\n"
+           "带时区,2026-01-01 09:00:00 UTC,2026-01-01 10:00:00\n"
+           "偏移,2026-01-01T09:00:00Z,2026-01-01 10:00:00\n"
+           "未知,2026-01-01 09:00:00+08:00[Asia/Shanghai],2026-01-01 10:00:00\n")
+    file_id = upload_csv("mixed.csv", csv.encode())["file_id"]
+    result = execute_plan(file_id, make_plan([calculate_duration(), aggregate(["应用"])], CONFIRMED))
+    assert result["rows"] == [["有效", 60.0]]
+    assert result["message"] == "已跳过 2 条带时区信息的时间记录、1 条空值或无法解析的时间记录。"

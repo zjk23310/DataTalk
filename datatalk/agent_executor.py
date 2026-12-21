@@ -28,13 +28,17 @@ _CONFIRMATION_LABELS = {
     "unit": "输出单位",
 }
 _UNIT_DIVISOR = {"seconds": 1.0, "minutes": 60.0, "hours": 3600.0}
-# ISO-like date/time followed by a trailing timezone offset. Only used to
-# recognise and reject/skip text that DuckDB would otherwise parse as local
-# time while silently discarding the offset.
+# Only accept zone-free ISO-style text. DuckDB may otherwise accept timezone
+# suffixes while silently discarding them when casting to TIMESTAMP.
+_LOCAL_TIME_PATTERN = (
+    r"^\s*[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    r"(?:[Tt ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?)?\s*$"
+)
+# Used for diagnostics only; the local-format allowlist remains authoritative.
 _OFFSET_PATTERN = (
     r"^\s*[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}"
     r"(?:[Tt ][0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2}(?:\.[0-9]+)?)?)?"
-    r"\s*(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2}){0,2})\s*$"
+    r"\s*(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2}){0,2}|[A-Za-z_]+(?:/[A-Za-z0-9_+.-]+)*)\s*$"
 )
 _INTERNAL_KEYS = (
     "start_ts", "end_ts", "start_abs", "end_abs", "offset", "i", "day_start",
@@ -134,13 +138,21 @@ def _offset_flag(column: str, is_text: bool) -> str:
     )
 
 
+def _local_timestamp(column: str, is_text: bool) -> str:
+    value = _identifier(column)
+    if not is_text:
+        return f"TRY_CAST({value} AS TIMESTAMP)"
+    return (f"CASE WHEN REGEXP_MATCHES(CAST({value} AS VARCHAR), {_literal(_LOCAL_TIME_PATTERN)}) "
+            f"THEN TRY_CAST({value} AS TIMESTAMP) ELSE NULL END")
+
+
 def _filtered_cte(filters, start_col, end_col, names, extra_columns, start_is_text, end_is_text) -> str:
     selected = [_identifier(name) for name in extra_columns]
     selected.append(
-        f'TRY_CAST({_identifier(start_col)} AS TIMESTAMP) AS {_identifier(names["start_ts"])}'
+        f'{_local_timestamp(start_col, start_is_text)} AS {_identifier(names["start_ts"])}'
     )
     selected.append(
-        f'TRY_CAST({_identifier(end_col)} AS TIMESTAMP) AS {_identifier(names["end_ts"])}'
+        f'{_local_timestamp(end_col, end_is_text)} AS {_identifier(names["end_ts"])}'
     )
     selected.append(
         f"({_offset_flag(start_col, start_is_text)} OR "
@@ -168,7 +180,7 @@ def _require_duration_confirmations(confirmed):
 def _skipped_message(offset: int, invalid: int, negative: int) -> str:
     parts = []
     if offset:
-        parts.append(f"{offset} 条带时区偏移的时间记录")
+        parts.append(f"{offset} 条带时区信息的时间记录")
     if invalid:
         parts.append(f"{invalid} 条空值或无法解析的时间记录")
     if negative:
