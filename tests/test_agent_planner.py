@@ -1,0 +1,100 @@
+import io
+import json
+from unittest.mock import patch
+
+import pytest
+
+from datatalk.agent_planner import plan_analysis, validate_plan
+from datatalk.sql_generator import Column, GenerationError, TableSchema
+
+CONFIG = {"endpoint": "http://localhost/test", "model": "test", "api_key": "test"}
+EXISTING = TableSchema("sales", (Column("日期", "DATE"), Column("应用名称", "VARCHAR"), Column("使用时长", "INTEGER")))
+INTERVAL = TableSchema("sales", (Column("应用名称", "VARCHAR"), Column("开始时间", "VARCHAR"), Column("结束时间", "VARCHAR")))
+AGGREGATE = {"status": "ready", "steps": [{"tool": "aggregate", "arguments": {"measure": "使用时长", "operation": "sum", "group_by": ["日期", "应用名称"], "measure_kind": "duration"}}]}
+INTERVAL_PLAN = {"status": "ready", "steps": [{"tool": "calculate_duration", "arguments": {"start": "开始时间", "end": "结束时间"}}, {"tool": "aggregate", "arguments": {"measure": "duration_seconds", "operation": "sum", "group_by": ["应用名称"], "measure_kind": "duration"}}]}
+
+
+def test_duration_requires_confirmed_unit_and_keeps_plan():
+    with patch("datatalk.agent_planner._request", return_value=AGGREGATE) as model:
+        first = plan_analysis("每天各应用用了多久？", EXISTING, **CONFIG)
+        assert first["id"] == "unit"
+        final = plan_analysis("每天各应用用了多久？", EXISTING, confirmed={"unit": "minutes"},
+                              pending_plan=first["pending_plan"], **CONFIG)
+        assert final["steps"][0]["tool"] == "aggregate"
+        assert final["confirmed"] == {"unit": "minutes"}
+        assert model.call_count == 1
+
+
+def test_start_end_requires_all_interpretations_before_ready():
+    answers = {}
+    pending = None
+    with patch("datatalk.agent_planner._request", return_value=INTERVAL_PLAN) as model:
+        for key, value in [("timezone", "Asia/Shanghai"), ("cross_day", "split"), ("overlap", "separate"), ("unit", "minutes")]:
+            result = plan_analysis("各应用用了多久？", INTERVAL, confirmed=answers, pending_plan=pending, **CONFIG)
+            assert result["id"] == key
+            pending = result["pending_plan"]
+            answers[key] = value
+        result = plan_analysis("各应用用了多久？", INTERVAL, confirmed=answers, pending_plan=pending, **CONFIG)
+        assert result["status"] == "ready"
+        assert result["confirmed"] == answers
+        assert model.call_count == 1
+
+
+@pytest.mark.parametrize("plan", [
+    {"status": "ready", "steps": [{"tool": "delete_file", "arguments": {}}]},
+    {"status": "ready", "steps": [{"tool": "aggregate", "arguments": {"measure": "不存在", "operation": "sum", "group_by": [], "measure_kind": "other"}}]},
+    {"status": "ready", "steps": [{"tool": "aggregate", "arguments": {"measure": "应用名称", "operation": "sum", "group_by": [], "measure_kind": "other"}}]},
+    {"status": "ready", "steps": [{"tool": "aggregate", "arguments": {"measure": "使用时长", "operation": "sum", "group_by": [], "measure_kind": "duration", "sql": "DROP TABLE sales"}}]},
+    {"status": "ready", "steps": [INTERVAL_PLAN["steps"][1], INTERVAL_PLAN["steps"][0]]},
+    {"status": "ready", "steps": [AGGREGATE["steps"][0], {"tool": "sort", "arguments": {"field": "使用时长", "direction": "desc"}}]},
+    {"status": "ready", "steps": [AGGREGATE["steps"][0], {"tool": "limit", "arguments": {"count": 101}}]},
+    {"status": "ready", "steps": [AGGREGATE["steps"][0]] * 6},
+])
+def test_reject_unregistered_tool_bad_fields_and_unexpected_arguments(plan):
+    with pytest.raises(GenerationError):
+        validate_plan(plan, EXISTING)
+
+
+def test_invalid_confirmation_and_no_tool_execution():
+    with patch("datatalk.agent_planner._request") as model:
+        with pytest.raises(GenerationError):
+            plan_analysis("时长", EXISTING, confirmed={"unit": "unknown"}, **CONFIG)
+        model.assert_not_called()
+    with patch("datatalk.agent_planner._request", return_value=AGGREGATE):
+        result = plan_analysis("用时", EXISTING, confirmed={"unit": "minutes"}, **CONFIG)
+        assert result["status"] == "ready"
+        assert "rows" not in result and "sql" not in result
+
+
+def test_model_request_contains_metadata_and_no_csv_rows():
+    payload = json.dumps({"choices": [{"message": {"content": json.dumps(AGGREGATE)}}]}).encode()
+    with patch("datatalk.agent_planner.urlopen", return_value=io.BytesIO(payload)) as send:
+        result = plan_analysis("统计各应用的使用时长", EXISTING, **CONFIG)
+    request = send.call_args.args[0]
+    body = json.loads(request.data)
+    user_data = json.loads(body["messages"][1]["content"])
+    assert set(user_data) == {"question", "table", "columns"}
+    assert [c["name"] for c in user_data["columns"]] == ["日期", "应用名称", "使用时长"]
+    assert result["id"] == "unit"
+
+
+def test_generic_composition_filter_aggregate_sort_limit():
+    plan = {"status": "ready", "steps": [
+        {"tool": "filter", "arguments": {"field": "应用名称", "operator": "eq", "value": "浏览器"}},
+        {"tool": "aggregate", "arguments": {"measure": "使用时长", "operation": "sum", "group_by": ["日期"], "measure_kind": "duration"}},
+        {"tool": "sort", "arguments": {"field": "value", "direction": "desc"}},
+        {"tool": "limit", "arguments": {"count": 5}},
+    ]}
+    with patch("datatalk.agent_planner._request", return_value=plan):
+        result = plan_analysis("浏览器每天的使用时长前五名", EXISTING, confirmed={"unit": "minutes"}, **CONFIG)
+        assert [s["tool"] for s in result["steps"]] == ["filter", "aggregate", "sort", "limit"]
+        with pytest.raises(GenerationError, match="筛选值"):
+            plan_analysis("各应用使用时长", EXISTING, confirmed={"unit": "minutes"}, **CONFIG)
+
+
+def test_duration_then_aggregate_then_sort():
+    plan = {"status": "ready", "steps": [*INTERVAL_PLAN["steps"],
+        {"tool": "sort", "arguments": {"field": "value", "direction": "desc"}}]}
+    answers = {"timezone": "Asia/Shanghai", "cross_day": "split", "overlap": "separate", "unit": "minutes"}
+    result = plan_analysis("各应用的时长排名", INTERVAL, confirmed=answers, pending_plan=plan, **CONFIG)
+    assert [s["tool"] for s in result["steps"]] == ["calculate_duration", "aggregate", "sort"]
