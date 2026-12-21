@@ -39,6 +39,17 @@ CREATE TABLE IF NOT EXISTS sessions (
     FOREIGN KEY (file_id) REFERENCES files(file_id)
 );
 
+CREATE TABLE IF NOT EXISTS session_files (
+    session_id TEXT NOT NULL,
+    file_id TEXT NOT NULL,
+    position INTEGER NOT NULL CHECK (position IN (0, 1)),
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (session_id, position),
+    UNIQUE (session_id, file_id),
+    FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE,
+    FOREIGN KEY (file_id) REFERENCES files(file_id)
+);
+
 CREATE TABLE IF NOT EXISTS messages (
     message_id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL,
@@ -61,6 +72,7 @@ CREATE TABLE IF NOT EXISTS messages (
 
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_session_files_file ON session_files(file_id);
 """
 
 
@@ -94,6 +106,7 @@ class HistoryStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self.files_dir.mkdir(parents=True, exist_ok=True)
         self._init_schema()
+        self._migrate_session_files()
         self._recover_interrupted_messages()
 
     @contextmanager
@@ -113,6 +126,15 @@ class HistoryStore:
     def _init_schema(self) -> None:
         with self._connect() as connection:
             connection.executescript(_SCHEMA)
+
+    def _migrate_session_files(self) -> None:
+        # Earlier databases only stored the primary file on sessions.file_id.
+        with self._connect() as connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO session_files (session_id, file_id, position, created_at) "
+                "SELECT s.session_id, s.file_id, 0, s.created_at FROM sessions s "
+                "WHERE EXISTS (SELECT 1 FROM files f WHERE f.file_id = s.file_id)"
+            )
 
     def _recover_interrupted_messages(self) -> None:
         # Only initial planning left a message in 'pending'. A new process means
@@ -188,6 +210,65 @@ class HistoryStore:
             "columns": json.loads(row["columns_json"]),
             "warnings": json.loads(row["warnings_json"]),
             "created_at": row["created_at"],
+        }
+
+    @staticmethod
+    def _internal_file(row: sqlite3.Row, position: int) -> dict:
+        return {
+            "file_id": row["file_id"],
+            "filename": row["filename"],
+            "sha256": row["sha256"],
+            "size_bytes": row["size_bytes"],
+            "row_count": row["row_count"],
+            "columns": json.loads(row["columns_json"]),
+            "warnings": json.loads(row["warnings_json"]),
+            "created_at": row["created_at"],
+            "position": position,
+            "role": "primary" if position == 0 else "secondary",
+        }
+
+    def _session_file_records(self, connection, session_id: str) -> list[dict]:
+        rows = connection.execute(
+            "SELECT sf.position, f.file_id, f.filename, f.sha256, f.size_bytes, "
+            "f.row_count, f.columns_json, f.warnings_json, f.created_at "
+            "FROM session_files sf JOIN files f ON f.file_id = sf.file_id "
+            "WHERE sf.session_id = ? ORDER BY sf.position ASC",
+            (session_id,),
+        ).fetchall()
+        if rows:
+            return [self._internal_file(row, row["position"]) for row in rows]
+        # Fallback for a database that somehow has no association row yet.
+        row = connection.execute(
+            "SELECT s.file_id, f.filename, f.sha256, f.size_bytes, f.row_count, "
+            "f.columns_json, f.warnings_json, f.created_at "
+            "FROM sessions s JOIN files f ON f.file_id = s.file_id WHERE s.session_id = ?",
+            (session_id,),
+        ).fetchone()
+        return [self._internal_file(row, 0)] if row is not None else []
+
+    @staticmethod
+    def _file_is_referenced(connection, file_id: str) -> bool:
+        row = connection.execute(
+            "SELECT (SELECT COUNT(*) FROM session_files WHERE file_id = ?) + "
+            "(SELECT COUNT(*) FROM sessions WHERE file_id = ?)",
+            (file_id, file_id),
+        ).fetchone()
+        return bool(row[0])
+
+    def _session_files_public(self, records: list[dict], *, verify_hash: bool) -> dict:
+        files = [self._public_file(record, self.file_status(record, verify_hash=verify_hash))
+                 for record in records]
+        primary = files[0] if files else None
+        messages = []
+        for item in files:
+            if not item["available"]:
+                label = "第一份 CSV" if item["position"] == 0 else "第二份 CSV"
+                messages.append(f"{label}（{item['filename']}）：{item['message']}")
+        return {
+            "files": files,
+            "file": primary,
+            "files_available": bool(files) and all(item["available"] for item in files),
+            "files_message": "；".join(messages),
         }
 
     def file_status(self, record: dict, *, verify_hash: bool = False) -> dict:
@@ -268,41 +349,124 @@ class HistoryStore:
                 "VALUES (?, ?, ?, ?, ?)",
                 (session_id, session_title, file_id, now, now),
             )
+            connection.execute(
+                "INSERT INTO session_files (session_id, file_id, position, created_at) "
+                "VALUES (?, ?, 0, ?)",
+                (session_id, file_id, now),
+            )
         session = self.get_session(session_id, verify_hash=False)
         if session is None:
             raise DataError("DEPENDENCY_UNAVAILABLE", "创建历史会话失败，请稍后重试。", 503)
         return session
 
+    def attach_file(self, session_id: str, file_id: str) -> dict:
+        record = self.get_file(file_id)
+        if record is None:
+            raise DataError("INVALID_ARGUMENT", "文件不存在或尚未保存，请先上传 CSV。", 404)
+        status = self.file_status(record, verify_hash=True)
+        if not status["available"]:
+            raise DataError("INVALID_ARGUMENT", status["message"], 404 if status["reason"] == "missing" else 409)
+        now = _iso(_now())
+        with self._connect() as connection:
+            session = connection.execute(
+                "SELECT session_id FROM sessions WHERE session_id = ?", (session_id,),
+            ).fetchone()
+            if session is None:
+                raise DataError("INVALID_ARGUMENT", "历史会话不存在或已删除。", 404)
+            rows = connection.execute(
+                "SELECT file_id, position FROM session_files WHERE session_id = ? ORDER BY position",
+                (session_id,),
+            ).fetchall()
+            if any(row["file_id"] == file_id for row in rows):
+                raise DataError("INVALID_ARGUMENT", "该 CSV 文件已关联到当前会话。", 409)
+            if len(rows) >= 2:
+                raise DataError("INVALID_ARGUMENT", "每个历史会话最多关联两份 CSV 文件。", 409)
+            position = 0 if not any(row["position"] == 0 for row in rows) else 1
+            try:
+                connection.execute(
+                    "INSERT INTO session_files (session_id, file_id, position, created_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (session_id, file_id, position, now),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise DataError("INVALID_ARGUMENT", "文件关联冲突，请刷新会话后重试。", 409) from exc
+            if position == 0:
+                connection.execute(
+                    "UPDATE sessions SET file_id = ?, updated_at = ? WHERE session_id = ?",
+                    (file_id, now, session_id),
+                )
+            else:
+                connection.execute(
+                    "UPDATE sessions SET updated_at = ? WHERE session_id = ?", (now, session_id),
+                )
+        session = self.get_session(session_id, verify_hash=True)
+        if session is None:
+            raise DataError("DEPENDENCY_UNAVAILABLE", "关联 CSV 失败，请稍后重试。", 503)
+        return session
+
+    def detach_file(self, session_id: str, file_id: str) -> dict:
+        now = _iso(_now())
+        with self._connect() as connection:
+            session = connection.execute(
+                "SELECT session_id FROM sessions WHERE session_id = ?", (session_id,),
+            ).fetchone()
+            if session is None:
+                raise DataError("INVALID_ARGUMENT", "历史会话不存在或已删除。", 404)
+            row = connection.execute(
+                "SELECT position FROM session_files WHERE session_id = ? AND file_id = ?",
+                (session_id, file_id),
+            ).fetchone()
+            if row is None:
+                raise DataError("INVALID_ARGUMENT", "该 CSV 文件未关联到当前会话。", 404)
+            if row["position"] == 0:
+                raise DataError(
+                    "INVALID_ARGUMENT",
+                    "第一份 CSV 不能单独移除；如需更换主文件，请删除会话后重新创建。",
+                    409,
+                )
+            connection.execute(
+                "DELETE FROM session_files WHERE session_id = ? AND file_id = ?",
+                (session_id, file_id),
+            )
+            connection.execute(
+                "UPDATE sessions SET updated_at = ? WHERE session_id = ?", (now, session_id),
+            )
+            file_deleted = False
+            if not self._file_is_referenced(connection, file_id):
+                connection.execute("DELETE FROM files WHERE file_id = ?", (file_id,))
+                file_deleted = True
+        if file_deleted:
+            try:
+                self._file_path(file_id).unlink(missing_ok=True)
+            except (OSError, DataError):
+                pass
+        session = self.get_session(session_id, verify_hash=True)
+        if session is None:
+            raise DataError("DEPENDENCY_UNAVAILABLE", "移除 CSV 关联失败，请稍后重试。", 503)
+        return {**session, "removed_file_id": file_id, "file_deleted": file_deleted}
+
     def list_sessions(self) -> list[dict]:
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT s.session_id, s.title, s.file_id, s.created_at, s.updated_at, "
-                "f.filename, f.sha256, f.size_bytes, f.row_count, f.columns_json, f.warnings_json, "
-                "f.created_at AS file_created_at, "
+                "SELECT s.session_id, s.title, s.created_at, s.updated_at, "
                 "(SELECT COUNT(*) FROM messages m WHERE m.session_id = s.session_id) AS message_count, "
                 "(SELECT m.question FROM messages m WHERE m.session_id = s.session_id "
                 " ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS last_question "
-                "FROM sessions s JOIN files f ON f.file_id = s.file_id "
-                "ORDER BY s.updated_at DESC, s.rowid DESC"
+                "FROM sessions s ORDER BY s.updated_at DESC, s.rowid DESC"
             ).fetchall()
+            file_map = {
+                row["session_id"]: self._session_file_records(connection, row["session_id"])
+                for row in rows
+            }
         sessions = []
         for row in rows:
-            record = {
-                "file_id": row["file_id"],
-                "filename": row["filename"],
-                "sha256": row["sha256"],
-                "size_bytes": row["size_bytes"],
-                "row_count": row["row_count"],
-                "columns": json.loads(row["columns_json"]),
-                "warnings": json.loads(row["warnings_json"]),
-                "created_at": row["file_created_at"],
-            }
-            status = self.file_status(record, verify_hash=False)
-            file_info = self._public_file(record, status)
+            info = self._session_files_public(file_map[row["session_id"]], verify_hash=False)
+            if info["file"] is None:
+                raise DataError("DEPENDENCY_UNAVAILABLE", "历史会话文件关联损坏，无法读取。", 500)
             sessions.append({
                 "session_id": row["session_id"],
                 "title": row["title"],
-                "file": file_info,
+                **info,
                 "created_at": row["created_at"],
                 "updated_at": row["updated_at"],
                 "message_count": row["message_count"],
@@ -311,6 +475,7 @@ class HistoryStore:
         return sessions
 
     def _public_file(self, record: dict, status: dict) -> dict:
+        position = int(record.get("position", 0))
         return {
             "file_id": record["file_id"],
             "filename": record["filename"],
@@ -321,68 +486,50 @@ class HistoryStore:
             "created_at": record["created_at"],
             "available": status["available"],
             "message": status["message"],
+            "position": position,
+            "role": "primary" if position == 0 else "secondary",
         }
 
     def get_session_file(self, session_id: str) -> dict | None:
         with self._connect() as connection:
             row = connection.execute(
-                "SELECT s.session_id, s.title, s.file_id, s.created_at, s.updated_at, "
-                "f.filename, f.sha256, f.size_bytes, f.row_count, f.columns_json, f.warnings_json, "
-                "f.created_at AS file_created_at "
-                "FROM sessions s JOIN files f ON f.file_id = s.file_id WHERE s.session_id = ?",
+                "SELECT session_id, title, created_at, updated_at FROM sessions WHERE session_id = ?",
                 (session_id,),
             ).fetchone()
-        if row is None:
-            return None
+            if row is None:
+                return None
+            records = self._session_file_records(connection, session_id)
         return {
             "session_id": row["session_id"],
             "title": row["title"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
-            "file": {
-                "file_id": row["file_id"],
-                "filename": row["filename"],
-                "sha256": row["sha256"],
-                "size_bytes": row["size_bytes"],
-                "row_count": row["row_count"],
-                "columns": json.loads(row["columns_json"]),
-                "warnings": json.loads(row["warnings_json"]),
-                "created_at": row["file_created_at"],
-            },
+            "file": records[0] if records else None,
+            "files": records,
         }
 
     def get_session(self, session_id: str, *, verify_hash: bool = True) -> dict | None:
         with self._connect() as connection:
             session_row = connection.execute(
-                "SELECT s.session_id, s.title, s.file_id, s.created_at, s.updated_at, "
-                "f.filename, f.sha256, f.size_bytes, f.row_count, f.columns_json, f.warnings_json, "
-                "f.created_at AS file_created_at "
-                "FROM sessions s JOIN files f ON f.file_id = s.file_id WHERE s.session_id = ?",
+                "SELECT session_id, title, created_at, updated_at FROM sessions WHERE session_id = ?",
                 (session_id,),
             ).fetchone()
             if session_row is None:
                 return None
+            records = self._session_file_records(connection, session_id)
             message_rows = connection.execute(
                 "SELECT * FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
                 (session_id,),
             ).fetchall()
-        record = {
-            "file_id": session_row["file_id"],
-            "filename": session_row["filename"],
-            "sha256": session_row["sha256"],
-            "size_bytes": session_row["size_bytes"],
-            "row_count": session_row["row_count"],
-            "columns": json.loads(session_row["columns_json"]),
-            "warnings": json.loads(session_row["warnings_json"]),
-            "created_at": session_row["file_created_at"],
-        }
-        status = self.file_status(record, verify_hash=verify_hash)
+        info = self._session_files_public(records, verify_hash=verify_hash)
+        if info["file"] is None:
+            raise DataError("DEPENDENCY_UNAVAILABLE", "历史会话文件关联损坏，无法读取。", 500)
         return {
             "session_id": session_row["session_id"],
             "title": session_row["title"],
             "created_at": session_row["created_at"],
             "updated_at": session_row["updated_at"],
-            "file": self._public_file(record, status),
+            **info,
             "messages": [self._public_message(row) for row in message_rows],
         }
 
@@ -540,22 +687,34 @@ class HistoryStore:
             ).fetchone()
             if row is None:
                 return None
-            file_id = row["file_id"]
+            primary_file_id = row["file_id"]
+            file_rows = connection.execute(
+                "SELECT file_id FROM session_files WHERE session_id = ? ORDER BY position",
+                (session_id,),
+            ).fetchall()
+            file_ids = [item["file_id"] for item in file_rows]
+            if primary_file_id not in file_ids:
+                file_ids.insert(0, primary_file_id)
             connection.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+            connection.execute("DELETE FROM session_files WHERE session_id = ?", (session_id,))
             connection.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
-            remaining = connection.execute(
-                "SELECT COUNT(*) FROM sessions WHERE file_id = ?", (file_id,),
-            ).fetchone()[0]
-            file_deleted = False
-            if remaining == 0:
-                connection.execute("DELETE FROM files WHERE file_id = ?", (file_id,))
-                file_deleted = True
-        if file_deleted:
+            files_deleted = []
+            for file_id in file_ids:
+                if not self._file_is_referenced(connection, file_id):
+                    connection.execute("DELETE FROM files WHERE file_id = ?", (file_id,))
+                    files_deleted.append(file_id)
+        for file_id in files_deleted:
             try:
                 self._file_path(file_id).unlink(missing_ok=True)
             except (OSError, DataError):
                 pass
-        return {"session_id": session_id, "file_id": file_id, "file_deleted": file_deleted}
+        return {
+            "session_id": session_id,
+            "file_id": primary_file_id,
+            "file_deleted": primary_file_id in files_deleted,
+            "file_ids": file_ids,
+            "files_deleted": files_deleted,
+        }
 
 
 def default_data_dir() -> Path:

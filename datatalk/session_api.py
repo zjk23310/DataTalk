@@ -1,4 +1,4 @@
-"""Persistent single-user history sessions backed by SQLite and CSV files."""
+"""Persistent single-user history sessions with up to two persistent CSV files."""
 
 from datetime import datetime, timedelta, timezone
 from threading import Lock
@@ -30,6 +30,11 @@ class SessionQuestionRequest(BaseModel):
     question: str | None = Field(default=None, max_length=2000)
     clarification_id: str | None = Field(default=None, min_length=1, max_length=128)
     choice: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class SessionFileRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    file_id: str = Field(min_length=1, max_length=128)
 
 
 def _now() -> datetime:
@@ -147,8 +152,29 @@ def _process_plan_result(session_id: str, message_id: str, file_id: str, result:
     return response
 
 
+def _ensure_session_files(session: dict, store) -> None:
+    """A two-file session must still have both CSVs intact before any analysis."""
+    files = session.get("files") or []
+    if len(files) <= 1:
+        return
+    problems = []
+    missing = False
+    for record in files:
+        status = store.file_status(record, verify_hash=True)
+        if not status["available"]:
+            label = "第一份 CSV" if record["position"] == 0 else "第二份 CSV"
+            problems.append(f"{label}（{record['filename']}）：{status['message']}")
+            if status["reason"] == "missing":
+                missing = True
+    if problems:
+        raise DataError("INVALID_ARGUMENT", "；".join(problems), 404 if missing else 409)
+
+
 def _load_and_activate(session: dict, store) -> tuple[str, dict]:
-    file_id = session["file"]["file_id"]
+    primary = session.get("file")
+    if not primary:
+        raise DataError("DEPENDENCY_UNAVAILABLE", "历史会话未关联 CSV 文件，无法继续分析。", 503)
+    file_id = primary["file_id"]
     record, content = store.read_file(file_id)
     try:
         activate_file(file_id, record["filename"], content)
@@ -161,6 +187,7 @@ def _ask_initial(session_id: str, session: dict, question: str, store) -> dict:
     message_id = store.add_message(session_id, question)
     answers: dict = {}
     try:
+        _ensure_session_files(session, store)
         file_id, _ = _load_and_activate(session, store)
         schema = get_schema(file_id)
     except DataError as exc:
@@ -199,6 +226,7 @@ def _ask_followup(session_id: str, session: dict, request: SessionQuestionReques
         raise DataError("INVALID_ARGUMENT", "澄清状态无效，请重新提问。", 400)
     answers = {**message["answers"], rule_id: request.choice}
     try:
+        _ensure_session_files(session, store)
         file_id, _ = _load_and_activate(session, store)
         schema = get_schema(file_id)
     except DataError as exc:
@@ -252,6 +280,18 @@ def get_session(session_id: str) -> dict:
     if session is None:
         raise DataError("INVALID_ARGUMENT", "历史会话不存在或已删除。", 404)
     return session
+
+
+@router.post("/api/sessions/{session_id}/files")
+def attach_session_file(session_id: str, request: SessionFileRequest) -> dict:
+    with _question_lock:
+        return get_store().attach_file(session_id, request.file_id)
+
+
+@router.delete("/api/sessions/{session_id}/files/{file_id}")
+def detach_session_file(session_id: str, file_id: str) -> dict:
+    with _question_lock:
+        return get_store().detach_file(session_id, file_id)
 
 
 @router.delete("/api/sessions/{session_id}")

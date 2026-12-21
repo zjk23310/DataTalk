@@ -72,6 +72,18 @@ def simulate_restart():
     history.reset_store()
 
 
+def two_file_session(client):
+    first = upload(client, "sample_sales.csv", SALES)
+    second = upload(client, "sample_time.csv", TIME)
+    session = create_session(client, first["file_id"])
+    response = client.post(
+        f"/api/sessions/{session['session_id']}/files",
+        json={"file_id": second["file_id"]},
+    )
+    assert response.status_code == 200, response.text
+    return session["session_id"], first["file_id"], second["file_id"], response.json()
+
+
 def test_cors_preflight_allows_session_delete(client):
     response = client.options(
         "/api/sessions/missing",
@@ -96,6 +108,13 @@ def test_upload_persists_csv_and_session_can_be_listed_and_opened(client):
     assert session["title"] == "sample_sales.csv"
     assert session["file"]["available"] is True
     assert session["file"]["row_count"] == 12
+    assert session["file"]["position"] == 0
+    assert session["file"]["role"] == "primary"
+    assert len(session["files"]) == 1
+    assert session["files"][0]["file_id"] == file_id
+    assert session["files"][0]["position"] == 0
+    assert session["files_available"] is True
+    assert session["files_message"] == ""
     assert session["messages"] == []
 
     listing = client.get("/api/sessions")
@@ -104,11 +123,15 @@ def test_upload_persists_csv_and_session_can_be_listed_and_opened(client):
     assert len(sessions) == 1
     assert sessions[0]["session_id"] == session_id
     assert sessions[0]["file"]["available"] is True
+    assert len(sessions[0]["files"]) == 1
+    assert sessions[0]["files_available"] is True
     assert sessions[0]["message_count"] == 0
 
     detail = client.get(f"/api/sessions/{session_id}")
     assert detail.status_code == 200
     assert detail.json()["file"]["filename"] == "sample_sales.csv"
+    assert len(detail.json()["files"]) == 1
+    assert detail.json()["files_available"] is True
     assert detail.json()["messages"] == []
 
 
@@ -275,12 +298,16 @@ def test_missing_csv_is_reported_and_history_stays_readable(client):
     listed = client.get("/api/sessions").json()["sessions"][0]
     assert listed["file"]["available"] is False
     assert "缺失" in listed["file"]["message"]
+    assert listed["files_available"] is False
+    assert "第一份 CSV" in listed["files_message"]
 
     detail = client.get(f"/api/sessions/{session_id}")
     assert detail.status_code == 200
     data = detail.json()
     assert data["file"]["available"] is False
     assert "缺失" in data["file"]["message"]
+    assert data["files_available"] is False
+    assert "第一份 CSV" in data["files_message"]
     assert len(data["messages"]) == 1
     assert data["messages"][0]["result"]["rows"] == SALES_ROWS
 
@@ -332,6 +359,8 @@ def test_delete_session_removes_history_and_unreferenced_csv(client):
     assert response.status_code == 200
     assert response.json()["status"] == "success"
     assert response.json()["file_deleted"] is True
+    assert response.json()["file_ids"] == [file_id]
+    assert response.json()["files_deleted"] == [file_id]
     assert not path.exists()
     assert client.get(f"/api/sessions/{session_id}").status_code == 404
     assert client.get("/api/sessions").json()["sessions"] == []
@@ -385,3 +414,211 @@ def test_session_creation_requires_persisted_file(client):
     missing = client.post("/api/sessions", json={"file_id": file_id})
     assert missing.status_code == 404
     assert "缺失" in missing.json()["message"]
+
+
+def test_attach_second_file_and_view_both_files(client):
+    first = upload(client, "sample_sales.csv", SALES)
+    second = upload(client, "sample_time.csv", TIME)
+    session = create_session(client, first["file_id"])
+    assert len(session["files"]) == 1
+    response = client.post(
+        f"/api/sessions/{session['session_id']}/files",
+        json={"file_id": second["file_id"]},
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert [item["file_id"] for item in data["files"]] == [first["file_id"], second["file_id"]]
+    assert [item["position"] for item in data["files"]] == [0, 1]
+    assert [item["role"] for item in data["files"]] == ["primary", "secondary"]
+    assert [item["filename"] for item in data["files"]] == ["sample_sales.csv", "sample_time.csv"]
+    assert [item["row_count"] for item in data["files"]] == [12, 10]
+    assert all(item["available"] for item in data["files"])
+    assert data["file"]["file_id"] == first["file_id"]
+    assert data["file"]["position"] == 0
+    assert data["files_available"] is True
+    assert data["files_message"] == ""
+
+    detail = client.get(f"/api/sessions/{session['session_id']}").json()
+    assert [item["file_id"] for item in detail["files"]] == [first["file_id"], second["file_id"]]
+    listed = client.get("/api/sessions").json()["sessions"][0]
+    assert [item["file_id"] for item in listed["files"]] == [first["file_id"], second["file_id"]]
+    assert listed["files_available"] is True
+    assert listed["files_message"] == ""
+    root = history.default_data_dir()
+    assert (root / "files" / f"{first['file_id']}.csv").exists()
+    assert (root / "files" / f"{second['file_id']}.csv").exists()
+
+
+def test_two_files_survive_restart_and_primary_question_still_works(client):
+    session_id, first_id, second_id, _ = two_file_session(client)
+    simulate_restart()
+
+    detail = client.get(f"/api/sessions/{session_id}")
+    assert detail.status_code == 200
+    data = detail.json()
+    assert [item["file_id"] for item in data["files"]] == [first_id, second_id]
+    assert [item["filename"] for item in data["files"]] == ["sample_sales.csv", "sample_time.csv"]
+    assert [item["position"] for item in data["files"]] == [0, 1]
+    assert all(item["available"] for item in data["files"])
+    assert data["files_available"] is True
+
+    with patch("datatalk.agent_planner._request", return_value=SALES_PLAN) as model:
+        response = client.post(
+            f"/api/sessions/{session_id}/questions",
+            json={"question": SALES_QUESTION},
+        )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["status"] == "success"
+    assert result["source"] == "sample_sales.csv"
+    assert result["rows"] == SALES_ROWS
+    assert model.call_count == 1
+    detail = client.get(f"/api/sessions/{session_id}").json()
+    assert len(detail["files"]) == 2
+    assert detail["messages"][0]["status"] == "success"
+
+
+def test_missing_second_file_warns_and_can_be_detached(client):
+    session_id, first_id, second_id, _ = two_file_session(client)
+    with patch("datatalk.agent_planner._request", return_value=SALES_PLAN):
+        first_question = client.post(
+            f"/api/sessions/{session_id}/questions",
+            json={"question": SALES_QUESTION},
+        )
+    assert first_question.json()["status"] == "success"
+
+    (history.default_data_dir() / "files" / f"{second_id}.csv").unlink()
+    detail = client.get(f"/api/sessions/{session_id}").json()
+    assert detail["files"][0]["available"] is True
+    assert detail["files"][1]["available"] is False
+    assert "缺失" in detail["files"][1]["message"]
+    assert detail["files_available"] is False
+    assert "第二份 CSV" in detail["files_message"]
+    assert "sample_time.csv" in detail["files_message"]
+    assert len(detail["messages"]) == 1
+
+    listed = client.get("/api/sessions").json()["sessions"][0]
+    assert listed["files_available"] is False
+    assert "第二份 CSV" in listed["files_message"]
+
+    with patch("datatalk.agent_planner._request", return_value=SALES_PLAN) as model:
+        failed = client.post(
+            f"/api/sessions/{session_id}/questions",
+            json={"question": SALES_QUESTION},
+        )
+    assert failed.status_code == 404
+    error = failed.json()
+    assert error["code"] == "INVALID_ARGUMENT"
+    assert "第二份 CSV" in error["message"]
+    assert "缺失" in error["message"]
+    model.assert_not_called()
+
+    detail = client.get(f"/api/sessions/{session_id}").json()
+    assert len(detail["messages"]) == 2
+    assert detail["messages"][1]["status"] == "error"
+    assert "第二份 CSV" in detail["messages"][1]["error"]["message"]
+
+    detached = client.delete(f"/api/sessions/{session_id}/files/{second_id}")
+    assert detached.status_code == 200, detached.text
+    data = detached.json()
+    assert data["removed_file_id"] == second_id
+    assert data["file_deleted"] is True
+    assert [item["file_id"] for item in data["files"]] == [first_id]
+    assert data["files_available"] is True
+    assert data["files_message"] == ""
+    assert len(data["messages"]) == 2
+    assert history.get_store().get_file(second_id) is None
+
+    with patch("datatalk.agent_planner._request", return_value=SALES_PLAN):
+        after = client.post(
+            f"/api/sessions/{session_id}/questions",
+            json={"question": SALES_QUESTION},
+        )
+    assert after.status_code == 200, after.text
+    assert after.json()["status"] == "success"
+    assert after.json()["rows"] == SALES_ROWS
+    detail = client.get(f"/api/sessions/{session_id}").json()
+    assert len(detail["messages"]) == 3
+    assert detail["messages"][2]["status"] == "success"
+
+
+def test_attach_rejects_third_duplicate_unknown_and_missing_file(client):
+    session_id, first_id, second_id, _ = two_file_session(client)
+    duplicate_second = client.post(
+        f"/api/sessions/{session_id}/files", json={"file_id": second_id},
+    )
+    assert duplicate_second.status_code == 409
+    assert "已关联" in duplicate_second.json()["message"]
+
+    duplicate_primary = client.post(
+        f"/api/sessions/{session_id}/files", json={"file_id": first_id},
+    )
+    assert duplicate_primary.status_code == 409
+    assert "已关联" in duplicate_primary.json()["message"]
+
+    third = upload(client, "sample_sales.csv", SALES)
+    third_attach = client.post(
+        f"/api/sessions/{session_id}/files", json={"file_id": third["file_id"]},
+    )
+    assert third_attach.status_code == 409
+    assert "最多" in third_attach.json()["message"]
+
+    extra = client.post(
+        f"/api/sessions/{session_id}/files",
+        json={"file_id": third["file_id"], "position": 0},
+    )
+    assert extra.status_code == 422
+
+    other_session = create_session(client, first_id)
+    unknown = client.post(
+        f"/api/sessions/{other_session['session_id']}/files",
+        json={"file_id": "missing"},
+    )
+    assert unknown.status_code == 404
+
+    missing = upload(client, "sample_sales.csv", SALES)
+    (history.default_data_dir() / "files" / f"{missing['file_id']}.csv").unlink()
+    missing_attach = client.post(
+        f"/api/sessions/{other_session['session_id']}/files",
+        json={"file_id": missing["file_id"]},
+    )
+    assert missing_attach.status_code == 404
+    assert "缺失" in missing_attach.json()["message"]
+
+    detail = client.get(f"/api/sessions/{session_id}").json()
+    assert [item["file_id"] for item in detail["files"]] == [first_id, second_id]
+
+
+def test_detach_primary_is_rejected(client):
+    session_id, first_id, second_id, _ = two_file_session(client)
+    primary = client.delete(f"/api/sessions/{session_id}/files/{first_id}")
+    assert primary.status_code == 409
+    assert "第一份 CSV" in primary.json()["message"]
+
+    unknown = client.delete(f"/api/sessions/{session_id}/files/missing")
+    assert unknown.status_code == 404
+    detail = client.get(f"/api/sessions/{session_id}").json()
+    assert [item["file_id"] for item in detail["files"]] == [first_id, second_id]
+
+
+def test_delete_two_file_session_cleans_up_both_files(client):
+    session_id, first_id, second_id, _ = two_file_session(client)
+    root = history.default_data_dir()
+    first_path = root / "files" / f"{first_id}.csv"
+    second_path = root / "files" / f"{second_id}.csv"
+    assert first_path.exists()
+    assert second_path.exists()
+
+    response = client.delete(f"/api/sessions/{session_id}")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "success"
+    assert data["file_id"] == first_id
+    assert data["file_deleted"] is True
+    assert data["file_ids"] == [first_id, second_id]
+    assert data["files_deleted"] == [first_id, second_id]
+    assert not first_path.exists()
+    assert not second_path.exists()
+    assert client.get(f"/api/sessions/{session_id}").status_code == 404
+    assert history.get_store().get_file(first_id) is None
+    assert history.get_store().get_file(second_id) is None
