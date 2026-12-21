@@ -17,11 +17,15 @@ INTERVAL_PLAN = {"status": "ready", "steps": [{"tool": "calculate_duration", "ar
 def test_duration_requires_confirmed_unit_and_keeps_plan():
     with patch("datatalk.agent_planner._request", return_value=AGGREGATE) as model:
         first = plan_analysis("每天各应用用了多久？", EXISTING, **CONFIG)
-        assert first["id"] == "unit"
-        final = plan_analysis("每天各应用用了多久？", EXISTING, confirmed={"unit": "minutes"},
-                              pending_plan=first["pending_plan"], **CONFIG)
+        assert first["id"] == "input_unit"
+        second = plan_analysis("每天各应用用了多久？", EXISTING, confirmed={"input_unit": "minutes"},
+                               pending_plan=first["pending_plan"], **CONFIG)
+        assert second["id"] == "output_unit"
+        final = plan_analysis("每天各应用用了多久？", EXISTING,
+                              confirmed={"input_unit": "minutes", "output_unit": "hours"},
+                              pending_plan=second["pending_plan"], **CONFIG)
         assert final["steps"][0]["tool"] == "aggregate"
-        assert final["confirmed"] == {"unit": "minutes"}
+        assert final["confirmed"] == {"input_unit": "minutes", "output_unit": "hours"}
         assert model.call_count == 1
 
 
@@ -58,10 +62,10 @@ def test_reject_unregistered_tool_bad_fields_and_unexpected_arguments(plan):
 def test_invalid_confirmation_and_no_tool_execution():
     with patch("datatalk.agent_planner._request") as model:
         with pytest.raises(GenerationError):
-            plan_analysis("时长", EXISTING, confirmed={"unit": "unknown"}, **CONFIG)
+            plan_analysis("时长", EXISTING, confirmed={"input_unit": "unknown"}, **CONFIG)
         model.assert_not_called()
     with patch("datatalk.agent_planner._request", return_value=AGGREGATE):
-        result = plan_analysis("用时", EXISTING, confirmed={"unit": "minutes"}, **CONFIG)
+        result = plan_analysis("用时", EXISTING, confirmed={"input_unit": "minutes", "output_unit": "minutes"}, **CONFIG)
         assert result["status"] == "ready"
         assert "rows" not in result and "sql" not in result
 
@@ -75,7 +79,7 @@ def test_model_request_contains_metadata_and_no_csv_rows():
     user_data = json.loads(body["messages"][1]["content"])
     assert set(user_data) == {"question", "table", "columns"}
     assert [c["name"] for c in user_data["columns"]] == ["日期", "应用名称", "使用时长"]
-    assert result["id"] == "unit"
+    assert result["id"] == "input_unit"
 
 
 def test_generic_composition_filter_aggregate_sort_limit():
@@ -86,10 +90,10 @@ def test_generic_composition_filter_aggregate_sort_limit():
         {"tool": "limit", "arguments": {"count": 5}},
     ]}
     with patch("datatalk.agent_planner._request", return_value=plan):
-        result = plan_analysis("浏览器每天的使用时长前五名", EXISTING, confirmed={"unit": "minutes"}, **CONFIG)
+        result = plan_analysis("浏览器每天的使用时长前五名", EXISTING, confirmed={"input_unit": "minutes", "output_unit": "minutes"}, **CONFIG)
         assert [s["tool"] for s in result["steps"]] == ["filter", "aggregate", "sort", "limit"]
         with pytest.raises(GenerationError, match="筛选值"):
-            plan_analysis("各应用使用时长", EXISTING, confirmed={"unit": "minutes"}, **CONFIG)
+            plan_analysis("各应用使用时长", EXISTING, confirmed={"input_unit": "minutes", "output_unit": "minutes"}, **CONFIG)
 
 
 def test_duration_then_aggregate_then_sort():
@@ -98,6 +102,14 @@ def test_duration_then_aggregate_then_sort():
     answers = {"timezone": "Asia/Shanghai", "cross_day": "split", "overlap": "separate", "unit": "minutes"}
     result = plan_analysis("各应用的时长排名", INTERVAL, confirmed=answers, pending_plan=plan, **CONFIG)
     assert [s["tool"] for s in result["steps"]] == ["calculate_duration", "aggregate", "sort"]
+
+
+def test_time_hint_cannot_bypass_units_with_other_kind():
+    plan = {"status": "ready", "steps": [{"tool": "aggregate", "arguments": {
+        "measure": "使用时长", "operation": "sum", "group_by": [], "measure_kind": "other"}}]}
+    result = plan_analysis("使用时长是多少？", EXISTING, pending_plan=plan, **CONFIG)
+    assert result["id"] == "input_unit"
+    assert result["pending_plan"]["steps"][0]["arguments"]["measure_kind"] == "duration"
 
 
 def test_calculate_duration_exposes_date_for_grouping():

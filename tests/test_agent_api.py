@@ -293,3 +293,58 @@ def test_initial_request_requires_question_or_valid_clarification(client):
         "file_id": file_id, "choice": "completed",
     })
     assert choice_without_token.status_code == 400
+
+
+@pytest.mark.parametrize("raw,input_unit,output_unit,expected", [
+    (120, "minutes", "hours", 2),
+    (180, "seconds", "minutes", 3),
+    (45, "minutes", "minutes", 45),
+    (2, "hours", "seconds", 7200),
+])
+def test_existing_duration_input_and_output_units(client, raw, input_unit, output_unit, expected):
+    file_id = upload(client, "time.csv", f"日期,应用名称,使用时长\n2026-12-01,浏览器,{raw}\n".encode())
+    candidate = {"status": "ready", "steps": [
+        {"tool": "filter", "arguments": {"field": "应用名称", "operator": "eq", "value": "浏览器"}},
+        {"tool": "aggregate", "arguments": {"measure": "使用时长", "operation": "sum", "group_by": ["应用名称"], "measure_kind": "duration"}},
+    ]}
+    with patch("datatalk.agent_planner._request", return_value=candidate) as model:
+        first = client.post("/api/agent/questions", json={"file_id": file_id, "question": "浏览器使用时长是多少？"}).json()
+        assert first["id"] == "input_unit"
+        second = client.post("/api/agent/questions", json={"file_id": file_id, "session_id": first["session_id"],
+                             "clarification_id": first["clarification_id"], "choice": input_unit}).json()
+        assert second["id"] == "output_unit"
+        final = client.post("/api/agent/questions", json={"file_id": file_id, "session_id": first["session_id"],
+                            "clarification_id": second["clarification_id"], "choice": output_unit})
+    assert final.status_code == 200
+    assert final.json()["rows"] == [["浏览器", expected]]
+    assert final.json()["unit"] == output_unit
+    assert final.json()["clarifications"] == {"input_unit": input_unit, "output_unit": output_unit}
+    assert model.call_count == 1
+
+
+def test_existing_duration_count_is_record_count_without_units(client):
+    file_id = upload(client, "time.csv", "应用名称,使用时长\n浏览器,120\n浏览器,60\n".encode())
+    candidate = {"status": "ready", "steps": [
+        {"tool": "aggregate", "arguments": {"measure": "使用时长", "operation": "count", "group_by": [], "measure_kind": "duration"}},
+    ]}
+    with patch("datatalk.agent_planner._request", return_value=candidate):
+        result = client.post("/api/agent/questions", json={"file_id": file_id, "question": "时长记录有多少条？"}).json()
+    assert result["status"] == "success"
+    assert result["rows"] == [[2]]
+    assert result["clarifications"] == {}
+    assert "unit" not in result
+
+
+def test_existing_duration_average_converts_after_aggregation(client):
+    file_id = upload(client, "time.csv", "应用名称,使用时长\n浏览器,120\n浏览器,60\n".encode())
+    candidate = {"status": "ready", "steps": [
+        {"tool": "aggregate", "arguments": {"measure": "使用时长", "operation": "avg", "group_by": [], "measure_kind": "duration"}},
+    ]}
+    with patch("datatalk.agent_planner._request", return_value=candidate):
+        a = client.post("/api/agent/questions", json={"file_id": file_id, "question": "平均使用时长是多少小时？"}).json()
+        b = client.post("/api/agent/questions", json={"file_id": file_id, "session_id": a["session_id"],
+                        "clarification_id": a["clarification_id"], "choice": "minutes"}).json()
+        result = client.post("/api/agent/questions", json={"file_id": file_id, "session_id": a["session_id"],
+                             "clarification_id": b["clarification_id"], "choice": "hours"}).json()
+    assert result["rows"] == [[1.5]]
+    assert result["unit"] == "hours"

@@ -33,7 +33,9 @@ limit: {"count":5}，最后一步，范围 1 至 100。
 若不支持则返回 {"status":"unsupported","message":"原因"}。不要 Markdown。"""
 
 _CLARIFICATIONS = {
-    "unit": {"question": "使用时长的单位是什么？", "options": {"seconds": "秒", "minutes": "分钟", "hours": "小时"}},
+    "unit": {"question": "计算结果希望使用什么单位？", "options": {"seconds": "秒", "minutes": "分钟", "hours": "小时"}},
+    "input_unit": {"question": "原始数据中的时长单位是什么？", "options": {"seconds": "秒", "minutes": "分钟", "hours": "小时"}},
+    "output_unit": {"question": "计算结果希望使用什么单位？", "options": {"seconds": "秒", "minutes": "分钟", "hours": "小时"}},
     "timezone": {"question": "开始和结束时间采用哪个时区？", "options": {"UTC": "UTC", "Asia/Shanghai": "中国标准时间（上海）"}},
     "cross_day": {"question": "跨过午夜的记录如何按天统计？", "options": {"split": "按自然日拆分", "start_day": "全部计入开始日期"}},
     "overlap": {"question": "重叠记录如何统计？", "options": {"separate": "分别累计每条记录", "union": "合并重叠时间后统计"}},
@@ -171,9 +173,13 @@ def plan_analysis(question: str, schema: TableSchema, *, endpoint: str, model: s
     # Existing durations are not assumed to have a unit, even when a column
     # name suggests one. Date intervals also need explicit interpretation.
     time_hint = any(word in (question + aggregate["measure"]).lower() for word in ("时长", "用时", "耗时", "工时", "多久", "多长时间", "使用时间", "duration", "time_spent", "minute", "hour", "second", "分钟", "小时", "秒"))
-    required = ("unit",) if aggregate["measure_kind"] == "duration" or time_hint else ()
+    required = ()
     if "calculate_duration" in tools:
         required = ("timezone", "cross_day", "overlap", "unit")
+    elif aggregate["operation"] != "count" and (aggregate["measure_kind"] == "duration" or time_hint):
+        # The executor must see the same semantic classification as the planner.
+        aggregate["measure_kind"] = "duration"
+        required = ("input_unit", "output_unit")
     for key in required:
         if key not in answers:
             return {"status": "clarification_required", "id": key, **_CLARIFICATIONS[key], "pending_plan": plan}

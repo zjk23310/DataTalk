@@ -101,7 +101,7 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 }
 ```
 
-- `clarification_id` 为一次性令牌；`id` 为当前澄清项（`unit`、`timezone`、`cross_day`、`overlap`）。
+- `clarification_id` 为一次性令牌；`id` 为当前澄清项（`input_unit`、`output_unit`、`unit`、`timezone`、`cross_day`、`overlap`）。已有时长列求和/均值分别确认原始单位和输出单位；起止时间计算的 `unit` 为输出单位。
 - 服务端在单进程内存中保存已验证的 `pending_plan`、累计选择、原问题、文件、会话和当前澄清项；15 分钟过期；响应不返回 `pending_plan`。
 - 同一计划可能连续返回多个澄清；每次有效选择都会生成新的 `clarification_id` 并消耗旧令牌。
 - 无效选项、错误文件/会话/原问题不会消耗令牌；有效选择会消耗令牌，后续规划或执行失败时需重新提问；令牌过期、文件被替换或服务重启后同样需要重新提问。
@@ -145,6 +145,7 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 ```
 
 - `columns`/`rows`/`source`/`sql`/`message` 来自执行器；执行前再次校验文件、计划和参数，并复用只读 DuckDB 安全与资源限制。
+- 已有时长列求和或均值成功时，`unit` 为结果输出单位（`seconds` / `minutes` / `hours`）；`clarifications` 包含 `input_unit` 和 `output_unit`。`count` 是记录数，不做时长单位换算。
 - `clarifications` 为服务端累计确认结果；`plan` 为最终验证后的计划。客户端不能提供或覆盖这些值。
 - 时间差及异常时间文本的处理见 [执行器接口](agent-executor.md)。
 

@@ -31,7 +31,7 @@
     {"tool": "sort", "arguments": {"field": "value", "direction": "desc"}},
     {"tool": "limit", "arguments": {"count": 5}}
   ],
-  "confirmed": {"unit": "minutes"}
+  "confirmed": {"input_unit": "minutes", "output_unit": "hours"}
 }
 ```
 
@@ -49,7 +49,7 @@
 
 ## 澄清与状态安全
 
-使用已有时长列时，基于字段/问题的有限提示和 `measure_kind` 请求单位，不能保证覆盖所有表达。起止时间按顺序确认 `timezone`、`cross_day`、`overlap` 和 `unit`；时区当前仅 UTC 与 Asia/Shanghai。
+使用已有时长列做求和或均值时，基于字段/问题的有限提示和 `measure_kind` 分别请求 `input_unit`（原始单位）和 `output_unit`（输出单位），不能保证覆盖所有表达；计数不询问单位。起止时间按顺序确认 `timezone`、`cross_day`、`overlap` 和 `unit`（输出单位）；时区当前仅 UTC 与 Asia/Shanghai。
 
 澄清时返回的 `pending_plan` 是内部状态，服务端应绑定同一用户、文件版本、原问题与会话并设置过期，**不能相信客户端提交的计划或确认状态**。再次调用 `plan_analysis` 时传入服务端保存的 `pending_plan` 和用户实际选择的 `confirmed`；每次重新检查计划。当前最小 HTTP 接口 `POST /api/agent/questions` 在单进程内存中保存这些状态，令牌 15 分钟过期；尚未实现持久化、多用户身份隔离和跨进程状态。
 
@@ -68,7 +68,7 @@ kwargs = dict(endpoint=config["DATATALK_LLM_ENDPOINT"], model=config["DATATALK_L
               api_key=config["DATATALK_LLM_API_KEY"])
 first = plan_analysis("统计各应用使用了多久", schema, **kwargs)
 # 展示 first 的 question/options；从可信服务端状态读取 pending_plan。
-result = plan_analysis("统计各应用使用了多久", schema, confirmed={"unit": "minutes"},
+result = plan_analysis("统计各应用使用了多久", schema, confirmed={"input_unit": "minutes", "output_unit": "hours"},
                        pending_plan=first["pending_plan"], **kwargs)
 ```
 

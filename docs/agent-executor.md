@@ -58,6 +58,7 @@ result = execute_plan(file_id, plan)
 - `VARCHAR` 列只接受无时区的 `YYYY-MM-DD` 或 `YYYY-MM-DD HH:MM[:SS[.小数秒]]`，日期与时间之间也可用 `T`/`t`。带 `Z/z`、`±HH:MM`、`UTC`、`GMT`、`Asia/Shanghai` 等时区信息的文本会跳过并单独报告；其他不符合格式或无法解析的值按无效时间跳过。不会忽略时区信息后计算。
 - 当前仅支持 `UTC` 与 `Asia/Shanghai`，两者均无夏令时。时长按所选时区转换为绝对时间后计算，跨天边界按所选时区的本地日期划分。
 - `duration_seconds` 为内部规范单位（秒）。`unit` 只影响聚合后的 `sum`/`avg` 输出：`minutes` 除以 60，`hours` 除以 3600；`seconds` 不换算；`count` 不换算。
+- 已有时长列的 `sum`/`avg` 必须分别确认 `input_unit`（原始数据单位）与 `output_unit`（展示单位），可选秒/分/小时。执行器按已确认单位换算，响应 `unit` 为输出单位；`count` 返回非空记录数，不换算且不附时长单位。已有时长列的重叠、混合单位和异常值不会自动识别，调用前须确保口径一致。
 
 ### 跨天记录
 
@@ -153,7 +154,6 @@ result = execute_plan(file_id, plan)
 - 前端、SQLite 历史记录和持久化会话（当前最小后端只在单进程内存中保存澄清状态）；
 - `UTC`、`Asia/Shanghai` 之外的时区，夏令时，以及按偏移换算时区；带偏移文本会被识别并跳过，而不是换算；
 - 按计算出的 `duration_seconds` 分组；
-- 已有时长列的确认单位换算（当前只对 `calculate_duration` 产生的 `duration_seconds` 做单位换算）；
 - 跨天拆分只支持按自然日边界，不支持自定义一天起点；
 - 查询失败后的自动修复。
 

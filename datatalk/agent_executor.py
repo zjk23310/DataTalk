@@ -28,6 +28,7 @@ _CONFIRMATION_LABELS = {
     "unit": "输出单位",
 }
 _UNIT_DIVISOR = {"seconds": 1.0, "minutes": 60.0, "hours": 3600.0}
+_EXISTING_UNIT_SECONDS = {"seconds": 1, "minutes": 60, "hours": 3600}
 # Only accept zone-free ISO-style text. DuckDB may otherwise accept timezone
 # suffixes while silently discarding them when casting to TIMESTAMP.
 _LOCAL_TIME_PATTERN = (
@@ -96,13 +97,16 @@ def _split_steps(plan: dict):
     return filters, duration, aggregate, sort, limit
 
 
-def _simple_sql(filters, aggregate, sort, limit) -> str:
+def _simple_sql(filters, aggregate, sort, limit, units=None) -> str:
     clauses = _filter_clauses(filters)
     groups = aggregate["group_by"]
     selected = [_identifier(name) for name in groups]
-    selected.append(
-        f'{aggregate["operation"].upper()}({_identifier(aggregate["measure"])}) AS "value"'
-    )
+    expression = f'{aggregate["operation"].upper()}({_identifier(aggregate["measure"])})'
+    if units:
+        factor_in = _EXISTING_UNIT_SECONDS[units["input_unit"]]
+        factor_out = _EXISTING_UNIT_SECONDS[units["output_unit"]]
+        expression = f"({expression} * {factor_in}.0 / {factor_out}.0)"
+    selected.append(f'{expression} AS "value"')
     sql = "SELECT " + ", ".join(selected) + ' FROM "sales"'
     if clauses:
         sql += " WHERE " + " AND ".join(clauses)
@@ -358,7 +362,19 @@ def execute_plan(file_id: str, plan: dict) -> dict:
 
     filters, duration, aggregate, sort, limit = _split_steps(checked)
     if duration is None:
-        return execute_query(file_id, _simple_sql(filters, aggregate, sort, limit))
+        units = None
+        if aggregate["measure_kind"] == "duration" and aggregate["operation"] != "count":
+            allowed = set(_EXISTING_UNIT_SECONDS)
+            if not isinstance(confirmed, dict) or set(confirmed) != {"input_unit", "output_unit"} or any(
+                not isinstance(confirmed[key], str) or confirmed[key] not in allowed
+                for key in ("input_unit", "output_unit")
+            ):
+                raise DataError("INVALID_ARGUMENT", "已有时长列需要确认原始单位和输出单位。")
+            units = confirmed
+        result = execute_query(file_id, _simple_sql(filters, aggregate, sort, limit, units))
+        if units:
+            result["unit"] = units["output_unit"]
+        return result
 
     confirmed = _require_duration_confirmations(confirmed)
     if aggregate["measure"] != "duration_seconds":
