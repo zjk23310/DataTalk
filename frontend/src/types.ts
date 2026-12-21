@@ -134,7 +134,7 @@ export type ChatItem =
       timestamp: string;
     };
 
-export type ActiveTab = 'upload' | 'overview' | 'chat';
+export type ActiveTab = 'upload' | 'overview' | 'chat' | 'history';
 
 export interface SqlDrawerPayload {
   question: string;

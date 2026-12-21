@@ -158,7 +158,7 @@ export function UploadView({
 
         <div className="upload-rules">
           <span>
-            <ShieldCheck size={14} /> 原始文件仅驻留本机进程内存，服务重启需重新上传
+            <ShieldCheck size={14} /> CSV 保存在后端存储目录，Agent 会话可在重启后恢复
           </span>
           <span>
             <Database size={14} /> 替换新文件会清空上一份查询结果与待确认澄清；上传失败不影响原文件

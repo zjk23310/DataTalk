@@ -7,14 +7,16 @@ import {
   ShieldCheck,
   Upload,
 } from 'lucide-react';
-import { postAgentQuestion, postQuestion, uploadCsvFile } from './api/client';
+import { postQuestion, uploadCsvFile } from './api/client';
+import { askHistory, createHistory, getHistory, listHistory, type HistorySummary } from './api/history';
+import { historyToChat } from './utils/history';
+import { HistoryView } from './components/HistoryView';
 import { ChatView } from './components/ChatView';
 import { OverviewView } from './components/OverviewView';
 import { SqlDrawer } from './components/SqlDrawer';
 import { UploadView } from './components/UploadView';
 import { createSampleSalesFile } from './data/sampleSales';
 import { createSampleTimeFile } from './data/sampleTime';
-import { createSessionId } from './utils/agent';
 import type {
   ActiveTab,
   ApiErrorResponse,
@@ -50,6 +52,37 @@ export function App() {
   const [sqlDrawer, setSqlDrawer] = useState<SqlDrawerPayload | null>(null);
   const [questionMode, setQuestionMode] = useState<QuestionMode>('agent');
   const [agentSessionId, setAgentSessionId] = useState<string | null>(null);
+  const [historySessions, setHistorySessions] = useState<HistorySummary[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [fileUnavailable, setFileUnavailable] = useState<string | null>(null);
+  const [restored, setRestored] = useState(false);
+
+  const refreshHistory = async () => {
+    setHistoryLoading(true);
+    const result = await listHistory();
+    if (result.ok) { setHistorySessions(result.data.sessions); setHistoryError(null); }
+    else setHistoryError(result.error.message);
+    setHistoryLoading(false);
+  };
+
+  const openHistory = async (id: string) => {
+    setHistoryLoading(true);
+    const result = await getHistory(id);
+    if (result.ok) {
+      const session = result.data;
+      setCurrentFile(session.file);
+      setFileUnavailable(session.file.available ? null : session.file.message);
+      setChatItems(historyToChat(session));
+      setAgentSessionId(session.session_id);
+      setQuestionMode('agent');
+      setRestored(true);
+      setSqlDrawer(null);
+      setHistoryError(null);
+      setActiveTab('chat');
+    } else setHistoryError(result.error.message);
+    setHistoryLoading(false);
+  };
 
   const hasPendingClarification = useMemo(
     () =>
@@ -70,6 +103,8 @@ export function App() {
     setChatItems([]);
     setSqlDrawer(null);
     setAgentSessionId(null);
+    setFileUnavailable(null);
+    setRestored(false);
   }, []);
 
   const handleUploadFile = async (file: File) => {
@@ -152,7 +187,7 @@ export function App() {
   };
 
   const handleSendQuestion = async (question: string) => {
-    if (!currentFile || busy) {
+    if (!currentFile || busy || fileUnavailable) {
       return;
     }
     const trimmed = question.trim();
@@ -183,15 +218,17 @@ export function App() {
     try {
       let response: QuestionApiResponse;
       if (mode === 'agent') {
-        const sessionId = agentSessionId ?? createSessionId();
-        if (!agentSessionId) {
+        let sessionId = agentSessionId;
+        if (!sessionId) {
+          const created = await createHistory(currentFile.file_id);
+          if (!created.ok) {
+            appendApiOutcome(loadingId, trimmed, created.error, [], 1, mode);
+            return;
+          }
+          sessionId = created.data.session_id;
           setAgentSessionId(sessionId);
         }
-        response = await postAgentQuestion({
-          file_id: currentFile.file_id,
-          session_id: sessionId,
-          question: trimmed,
-        });
+        response = await askHistory(sessionId, { question: trimmed });
       } else {
         response = await postQuestion({ file_id: currentFile.file_id, question: trimmed });
       }
@@ -207,7 +244,7 @@ export function App() {
     choiceKey: string,
     choiceLabel: string,
   ) => {
-    if (!currentFile || busy) {
+    if (!currentFile || busy || fileUnavailable) {
       return;
     }
 
@@ -254,9 +291,7 @@ export function App() {
       // Per api-draft.md & team-handoff-a.md: submit option KEY (`choice`), not display label.
       let response: QuestionApiResponse;
       if (target.mode === 'agent') {
-        response = await postAgentQuestion({
-          file_id: currentFile.file_id,
-          session_id: target.sessionId ?? agentSessionId ?? '',
+        response = await askHistory(target.sessionId ?? agentSessionId ?? '', {
           clarification_id: clarificationId,
           choice: choiceKey,
           question: target.originalQuestion,
@@ -345,7 +380,7 @@ export function App() {
           </button>
 
           <span className="header-privacy">
-            <ShieldCheck size={14} /> 本地会话 · 仅元信息出站
+            <ShieldCheck size={14} /> 原始数据行不发送给模型
           </span>
         </div>
       </header>
@@ -359,6 +394,7 @@ export function App() {
                 <button
                   type="button"
                   className={activeTab === 'upload' ? 'nav-item nav-item-active' : 'nav-item'}
+                  disabled={busy || historyLoading || uploading}
                   onClick={() => setActiveTab('upload')}
                 >
                   <Upload size={17} />
@@ -369,6 +405,7 @@ export function App() {
                 <button
                   type="button"
                   className={activeTab === 'overview' ? 'nav-item nav-item-active' : 'nav-item'}
+                  disabled={busy || historyLoading || uploading}
                   onClick={() => setActiveTab('overview')}
                 >
                   <Database size={17} />
@@ -380,6 +417,7 @@ export function App() {
                 <button
                   type="button"
                   className={activeTab === 'chat' ? 'nav-item nav-item-active' : 'nav-item'}
+                  disabled={busy || historyLoading || uploading}
                   onClick={() => setActiveTab('chat')}
                 >
                   <MessageSquare size={17} />
@@ -391,6 +429,7 @@ export function App() {
                   )}
                 </button>
               </li>
+              <li><button type="button" disabled={busy || uploading || historyLoading} className={activeTab === 'history' ? 'nav-item nav-item-active' : 'nav-item'} onClick={() => { setActiveTab('history'); void refreshHistory(); }}><MessageSquare size={17} /><span>历史会话</span></button></li>
             </ul>
           </nav>
 
@@ -404,6 +443,7 @@ export function App() {
         </aside>
 
         <main className="app-main">
+          {activeTab === 'history' && <HistoryView sessions={historySessions} loading={historyLoading} error={historyError} onRefresh={() => void refreshHistory()} onOpen={(id) => void openHistory(id)} />}
           {activeTab === 'upload' && (
             <UploadView
               demoMode={demoMode}
@@ -413,7 +453,7 @@ export function App() {
               onUploadFile={handleUploadFile}
               onLoadDemoSample={handleLoadDemoSample}
               onLoadDemoTimeSample={handleLoadDemoTimeSample}
-              onNavigate={setActiveTab}
+              onNavigate={(tab) => { if (!busy) setActiveTab(tab); }}
             />
           )}
           {activeTab === 'overview' && (
@@ -427,6 +467,8 @@ export function App() {
               busy={busy}
               hasPendingClarification={hasPendingClarification}
               questionMode={questionMode}
+              fileUnavailable={fileUnavailable}
+              classicUnavailable={restored || Boolean(agentSessionId)}
               onModeChange={setQuestionMode}
               onSendQuestion={(q) => void handleSendQuestion(q)}
               onConfirmClarification={(itemId, cId, key, label) =>
@@ -439,7 +481,7 @@ export function App() {
                 setAgentSessionId(null);
               }}
               onOpenSql={setSqlDrawer}
-              onNavigate={setActiveTab}
+              onNavigate={(tab) => { if (!busy) setActiveTab(tab); }}
               onLoadDemoSample={handleLoadDemoSample}
               onLoadDemoTimeSample={handleLoadDemoTimeSample}
             />

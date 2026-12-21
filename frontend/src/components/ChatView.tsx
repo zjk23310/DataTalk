@@ -23,6 +23,8 @@ interface ChatViewProps {
   busy: boolean;
   hasPendingClarification: boolean;
   questionMode: QuestionMode;
+  fileUnavailable: string | null;
+  classicUnavailable: boolean;
   onModeChange: (mode: QuestionMode) => void;
   onSendQuestion: (question: string) => void;
   onConfirmClarification: (
@@ -98,6 +100,8 @@ export function ChatView({
   busy,
   hasPendingClarification,
   questionMode,
+  fileUnavailable,
+  classicUnavailable,
   onModeChange,
   onSendQuestion,
   onConfirmClarification,
@@ -168,7 +172,7 @@ export function ChatView({
   const handleSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const trimmed = input.trim();
-    if (!trimmed || busy || hasPendingClarification) {
+    if (!trimmed || busy || hasPendingClarification || fileUnavailable) {
       return;
     }
     setInput('');
@@ -217,8 +221,8 @@ export function ChatView({
               role="tab"
               aria-selected={questionMode === 'classic'}
               className={questionMode === 'classic' ? 'seg-btn seg-btn-active' : 'seg-btn'}
-              disabled={modeLocked}
-              title="经典 SQL 问答：沿用原 /api/questions 流程"
+              disabled={modeLocked || classicUnavailable}
+              title={classicUnavailable ? '历史会话仅支持 Agent；重新上传文件可使用经典模式' : '经典 SQL 问答不会保存到历史会话'}
               onClick={() => onModeChange('classic')}
             >
               经典 SQL 问答
@@ -258,13 +262,15 @@ export function ChatView({
               disabled={busy}
               onClick={onClearChat}
             >
-              <Trash2 size={14} /> 清空对话
+              <Trash2 size={14} /> 开始新对话
             </button>
           )}
         </div>
       </div>
 
       <div className="chat-scroll">
+        {fileUnavailable && <div className="banner banner-warning" role="alert">{fileUnavailable} 历史结果仍可查看。</div>}
+        {questionMode === 'classic' && <p className="small-text">经典 SQL 问答不会保存到历史会话。</p>}
         {items.length === 0 ? (
           <div className="chat-welcome">
             <h2>用中文向 {currentFile.filename} 提问</h2>
@@ -282,7 +288,7 @@ export function ChatView({
                     key={q}
                     type="button"
                     className="starter-card"
-                    disabled={busy}
+                    disabled={busy || Boolean(fileUnavailable)}
                     onClick={() => onSendQuestion(q)}
                   >
                     <span>{q}</span>
@@ -348,7 +354,7 @@ export function ChatView({
                     resolvedChoiceLabel={item.resolvedChoiceLabel}
                     submitting={item.submitting}
                     expiredOrCancelled={item.expiredOrCancelled}
-                    disabled={busy}
+                    disabled={busy || Boolean(fileUnavailable)}
                     onConfirm={(key, label) =>
                       onConfirmClarification(item.id, item.clarificationId, key, label)
                     }
@@ -417,7 +423,7 @@ export function ChatView({
             className="composer-input"
             rows={2}
             value={input}
-            disabled={busy || hasPendingClarification}
+            disabled={busy || hasPendingClarification || Boolean(fileUnavailable)}
             placeholder={
               hasPendingClarification
                 ? '等待确认上方口径选项…'
@@ -434,7 +440,7 @@ export function ChatView({
           <button
             type="submit"
             className="btn btn-primary composer-send"
-            disabled={!input.trim() || busy || hasPendingClarification}
+            disabled={!input.trim() || busy || hasPendingClarification || Boolean(fileUnavailable)}
           >
             {busy ? <Loader2 size={16} className="spin" /> : <Send size={16} />}
             发送

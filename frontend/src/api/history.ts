@@ -1,0 +1,48 @@
+import type { ApiErrorResponse, FileInfo, QuestionApiResponse, QuerySuccessResponse } from '../types';
+
+export interface HistoryFile extends FileInfo { available: boolean; message: string }
+export interface HistoryMessage {
+  message_id: string;
+  question: string;
+  status: 'pending' | 'clarification_required' | 'success' | 'error';
+  clarification: { id: string; question: string; options: Record<string, string>; clarification_id: string; expires_at: string } | null;
+  confirmed: Record<string, string>;
+  result: QuerySuccessResponse | null;
+  error: { code: string; message: string } | null;
+  created_at: string;
+}
+export interface HistorySession {
+  session_id: string;
+  title: string;
+  file: HistoryFile;
+  updated_at: string;
+  messages: HistoryMessage[];
+}
+export type HistorySummary = Omit<HistorySession, 'messages'> & { message_count: number; last_question: string | null };
+type Result<T> = { ok: true; data: T } | { ok: false; error: ApiErrorResponse };
+
+async function request<T>(path: string, method = 'GET', body?: object): Promise<Result<T>> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 45_000);
+  try {
+    const response = await fetch(path, { method, signal: controller.signal,
+      ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) });
+    const payload: unknown = await response.json();
+    if (!response.ok) {
+      const value = payload as { code?: string; message?: string };
+      return { ok: false, error: { status: 'error', code: value.code || 'INVALID_ARGUMENT', message: value.message || '历史会话请求失败。', httpStatus: response.status } };
+    }
+    return { ok: true, data: payload as T };
+  } catch (err) {
+    const timeout = err instanceof DOMException && err.name === 'AbortError';
+    return { ok: false, error: { status: 'error', code: timeout ? 'TIMEOUT' : 'DEPENDENCY_UNAVAILABLE', message: timeout ? '历史会话请求超时，请刷新后确认结果再重试。' : '无法读取历史会话，请检查后端连接。' } };
+  } finally { clearTimeout(timer); }
+}
+
+export const listHistory = () => request<{ sessions: HistorySummary[] }>('/api/sessions');
+export const getHistory = (id: string) => request<HistorySession>(`/api/sessions/${encodeURIComponent(id)}`);
+export const createHistory = (fileId: string) => request<HistorySession>('/api/sessions', 'POST', { file_id: fileId });
+export async function askHistory(id: string, body: { question?: string; clarification_id?: string; choice?: string }): Promise<QuestionApiResponse> {
+  const result = await request<QuestionApiResponse>(`/api/sessions/${encodeURIComponent(id)}/questions`, 'POST', body);
+  return result.ok ? result.data : result.error;
+}

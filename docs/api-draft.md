@@ -76,7 +76,7 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 
 ## Agent 提问（最小后端联通，已实现）
 
-`POST /api/agent/questions` 将计划器、服务端澄清状态和工具执行器串联起来，返回实际查询结果。旧的 `POST /api/questions` 保持不变。当前只支持单表 `filter`、`calculate_duration`、`aggregate`、`sort`、`limit`；该接口本身的澄清状态仍在单进程内存中。SQLite 历史会话使用下面一节新增的 `/api/sessions` 接口。本分支未接前端，也未实现多表比较和预测。
+`POST /api/agent/questions` 将计划器、服务端澄清状态和工具执行器串联起来，返回实际查询结果。旧的 `POST /api/questions` 保持不变。当前只支持单表 `filter`、`calculate_duration`、`aggregate`、`sort`、`limit`；该接口本身的澄清状态仍在单进程内存中。SQLite 历史会话使用下面一节新增的 `/api/sessions` 接口。电脑网页已接入历史会话接口；多表比较和预测尚未实现。
 
 ### 首次提问
 
@@ -154,11 +154,11 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 - 本接口的澄清状态仅在当前单进程内存中保存；服务重启后失效。需要跨重启恢复时使用下一节的历史会话接口；该接口把会话、问题、澄清状态和结果保存到 SQLite，并把原始 CSV 保存到服务端持久目录。仍未实现跨设备恢复。
 - 计划校验失败（非法工具、字段、顺序等）返回 HTTP 200 和 `{"status":"error","code":"NOT_ANALYZABLE","message":"..."}`；模型拒答按业务错误返回（`POLICY_DENIED` 为 403）；模型超时为 408 `TIMEOUT`；模型不可用为 503 `DEPENDENCY_UNAVAILABLE`。
 - 文件失效返回 404；澄清失效、会话/问题不匹配或选项非法返回 400 `INVALID_ARGUMENT`；执行阶段的安全拒绝、资源超时和查询错误沿用执行器与现有 `DataError` 错误码，不返回部分结果行。
-- 本分支未接前端，不实现多表比较、预测和 HTTP 之外的 Agent 能力；未替换旧 `/api/questions`。
+- 电脑网页使用历史会话接口进行 Agent 分析；多表比较、预测和 HTTP 之外的 Agent 能力尚未实现，旧 `/api/questions` 保留。
 
 ## 历史会话（SQLite + CSV，单用户最小后端，已实现）
 
-本分支按单用户、每个会话一份 CSV 实现历史会话的后端最小版本，不包含账号系统和跨用户隔离，未接入网页端，仍按单个 uvicorn worker 运行。旧的 `/api/questions`、`/api/agent/questions` 和 `/api/files` 保持兼容；历史会话使用新增的 `/api/sessions` 接口。实现和测试说明见 [历史会话](history-sessions.md)。
+本分支按单用户、每个会话一份 CSV 实现历史会话的后端最小版本，不包含账号系统和跨用户隔离，电脑网页已接入历史会话，仍按单个 uvicorn worker 运行。旧的 `/api/questions`、`/api/agent/questions` 和 `/api/files` 保持兼容；历史会话使用新增的 `/api/sessions` 接口。实现和测试说明见 [历史会话](history-sessions.md)。
 
 ### 存储与恢复
 
