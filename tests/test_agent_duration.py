@@ -10,6 +10,7 @@ from datatalk.errors import DataError
 
 ROOT = Path(__file__).resolve().parents[1]
 TIME_CSV = (ROOT / "data/sample_time.csv").read_bytes()
+OFFSET_CSV = (ROOT / "data/sample_time_offsets.csv").read_bytes()
 SALES_CSV = (ROOT / "data/sample_sales.csv").read_bytes()
 CONFIRMED = {
     "timezone": "Asia/Shanghai",
@@ -22,6 +23,11 @@ CONFIRMED = {
 @pytest.fixture
 def time_file():
     return upload_csv("sample_time.csv", TIME_CSV)["file_id"]
+
+
+@pytest.fixture
+def offset_file():
+    return upload_csv("sample_time_offsets.csv", OFFSET_CSV)["file_id"]
 
 
 def answers(**overrides):
@@ -188,3 +194,40 @@ def test_date_columns_are_treated_as_local_midnight():
         aggregate(["应用"]),
     ], answers(unit="hours", cross_day="start_day")))
     assert result["rows"] == [["A", 24.0]]
+
+
+@pytest.mark.parametrize("start, end", [
+    ("2026-01-03T09:00:00Z", "2026-01-03T10:00:00Z"),
+    ("2026-01-03T09:00:00z", "2026-01-03T10:00:00z"),
+    ("2026-01-03T09:00:00+08:00", "2026-01-03T10:00:00+08:00"),
+    ("2026-01-03T09:00:00-05:00", "2026-01-03T10:00:00-05:00"),
+    ("2026-01-03T09:00:00Z", "2026-01-03 10:00:00"),
+    ("2026-01-03 09:00:00", "2026-01-03T10:00:00+08:00"),
+])
+def test_offset_text_is_skipped_not_silently_parsed(start, end):
+    file_id = upload_csv("offset.csv", f"应用,开始时间,结束时间\nA,{start},{end}\n".encode())["file_id"]
+    result = execute_plan(file_id, make_plan([calculate_duration(), aggregate(["应用"])], CONFIRMED))
+    assert result["rows"] == []
+    assert result["message"] == "已跳过 1 条带时区偏移的时间记录。 该查询条件下无数据。"
+
+
+def test_offset_free_text_is_computed_normally():
+    file_id = upload_csv(
+        "normal.csv",
+        "应用,开始时间,结束时间\nA,2026-01-03 09:00:00,2026-01-03 10:00:00\n".encode(),
+    )["file_id"]
+    result = execute_plan(file_id, make_plan([calculate_duration(), aggregate(["应用"])], CONFIRMED))
+    assert result["rows"] == [["A", 60.0]]
+    assert result["message"] == ""
+
+
+def test_mixed_offset_input_reports_counts_and_computes_only_normal_rows(offset_file):
+    result = execute_plan(offset_file, make_plan(
+        [calculate_duration(), aggregate(["应用"]), sort("value", "desc")],
+        answers(cross_day="start_day"),
+    ))
+    assert result["rows"] == [["正常B", 90.0], ["正常A", 60.0]]
+    assert result["message"] == (
+        "已跳过 6 条带时区偏移的时间记录、2 条空值或无法解析的时间记录、"
+        "1 条结束早于开始的记录。"
+    )

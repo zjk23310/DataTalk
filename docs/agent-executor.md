@@ -55,7 +55,7 @@ result = execute_plan(file_id, plan)
 ### 时间输入与时区
 
 - `DATE` 列按所选时区的本地零点处理；`TIMESTAMP` 列按所选时区的本地墙钟时间处理。
-- `VARCHAR` 列通过 `TRY_CAST(... AS TIMESTAMP)` 解析 ISO 风格日期/时间；无法解析的值为无效时间。带时区偏移的文本暂不支持，当前按本地墙钟解析。
+- `VARCHAR` 列按 ISO 风格日期/时间解析；计算前先识别带 `Z/z` 或 `±HH:MM` 等时区偏移的文本。这类记录会被跳过并单独报告，不会忽略偏移后按本地时间计算；其余无法解析的值为无效时间。
 - 当前仅支持 `UTC` 与 `Asia/Shanghai`，两者均无夏令时。时长按所选时区转换为绝对时间后计算，跨天边界按所选时区的本地日期划分。
 - `duration_seconds` 为内部规范单位（秒）。`unit` 只影响聚合后的 `sum`/`avg` 输出：`minutes` 除以 60，`hours` 除以 3600；`seconds` 不换算；`count` 不换算。
 
@@ -74,8 +74,10 @@ result = execute_plan(file_id, plan)
 
 ### 异常记录
 
+- 开始或结束带时区偏移文本（如 `Z/z`、`+08:00`、`-05:00`）：跳过整条记录，并在 `message` 中单独报告“带时区偏移的时间记录”。
 - 开始或结束为空值、空字符串或无法解析：跳过整条记录，并在结果的 `message` 中报告数量。
 - 结束时间早于开始时间：跳过整条记录，并在 `message` 中报告数量。
+- 每条记录只计入一类：先判断带时区偏移，再判断空值/无法解析，最后判断结束早于开始，不会重复计数。
 - 开始时间等于结束时间：视为有效的 0 秒记录；`cross_day=split` 时只生成一条该日期的 0 秒片段；`overlap=union` 时若落在同组其他区间内会被合并，不再单独成行。
 - 跨天拆分后的行数、查询时间、内存和结果大小仍受现有资源限制约束；异常长的区间可能触发 `RESOURCE_EXCEEDED` 或 `TIMEOUT`。
 
@@ -98,6 +100,12 @@ result = execute_plan(file_id, plan)
 
 ```text
 已跳过 3 条空值或无法解析的时间记录、1 条结束早于开始的记录。
+```
+
+如果包含带偏移文本，偏移统计会出现在最前面：
+
+```text
+已跳过 6 条带时区偏移的时间记录、2 条空值或无法解析的时间记录、1 条结束早于开始的记录。
 ```
 
 失败时抛出 `DataError`，包含受控错误码和中文说明：
@@ -142,7 +150,7 @@ result = execute_plan(file_id, plan)
 ## 暂不支持与已知限制
 
 - 多表、预测、HTTP 接口和任意代码执行；
-- `UTC`、`Asia/Shanghai` 之外的时区，夏令时，以及带时区偏移的文本时间；
+- `UTC`、`Asia/Shanghai` 之外的时区，夏令时，以及按偏移换算时区；带偏移文本会被识别并跳过，而不是换算；
 - 按计算出的 `duration_seconds` 分组；
 - 已有时长列的确认单位换算（当前只对 `calculate_duration` 产生的 `duration_seconds` 做单位换算）；
 - 跨天拆分只支持按自然日边界，不支持自定义一天起点；
@@ -154,4 +162,4 @@ result = execute_plan(file_id, plan)
 .venv\Scripts\python.exe -m pytest -q tests\test_agent_duration.py
 ```
 
-测试覆盖正常计算、`filter → calculate_duration → aggregate → sort`、跨天拆分与 `start_day`、重叠 `separate/union`、秒/分/小时换算、空值/无效时间/结束早于开始、缺少或无效确认、非法字段、资源限制和 DATE 列。
+测试覆盖正常计算、`filter → calculate_duration → aggregate → sort`、跨天拆分与 `start_day`、重叠 `separate/union`、秒/分/小时换算、Z/正负偏移与混合输入、空值/无效时间/结束早于开始、缺少或无效确认、非法字段、资源限制和 DATE 列。

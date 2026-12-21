@@ -28,10 +28,18 @@ _CONFIRMATION_LABELS = {
     "unit": "输出单位",
 }
 _UNIT_DIVISOR = {"seconds": 1.0, "minutes": 60.0, "hours": 3600.0}
+# ISO-like date/time followed by a trailing timezone offset. Only used to
+# recognise and reject/skip text that DuckDB would otherwise parse as local
+# time while silently discarding the offset.
+_OFFSET_PATTERN = (
+    r"^\s*[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}"
+    r"(?:[Tt ][0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2}(?:\.[0-9]+)?)?)?"
+    r"\s*(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2}){0,2})\s*$"
+)
 _INTERNAL_KEYS = (
-    "start_ts", "end_ts", "start_abs", "end_abs", "i", "day_start", "next_day",
-    "seg_start", "seg_end", "seg_start_abs", "seg_end_abs", "prev_end",
-    "new_island", "island",
+    "start_ts", "end_ts", "start_abs", "end_abs", "offset", "i", "day_start",
+    "next_day", "seg_start", "seg_end", "seg_start_abs", "seg_end_abs",
+    "prev_end", "new_island", "island",
 )
 
 
@@ -117,13 +125,26 @@ def _internal_names(schema) -> dict[str, str]:
     return names
 
 
-def _filtered_cte(filters, start_col, end_col, names, extra_columns) -> str:
+def _offset_flag(column: str, is_text: bool) -> str:
+    if not is_text:
+        return "FALSE"
+    return (
+        f"COALESCE(REGEXP_MATCHES(CAST({_identifier(column)} AS VARCHAR), "
+        f"{_literal(_OFFSET_PATTERN)}), FALSE)"
+    )
+
+
+def _filtered_cte(filters, start_col, end_col, names, extra_columns, start_is_text, end_is_text) -> str:
     selected = [_identifier(name) for name in extra_columns]
     selected.append(
         f'TRY_CAST({_identifier(start_col)} AS TIMESTAMP) AS {_identifier(names["start_ts"])}'
     )
     selected.append(
         f'TRY_CAST({_identifier(end_col)} AS TIMESTAMP) AS {_identifier(names["end_ts"])}'
+    )
+    selected.append(
+        f"({_offset_flag(start_col, start_is_text)} OR "
+        f"{_offset_flag(end_col, end_is_text)}) AS {_identifier(names['offset'])}"
     )
     where = _where_sql(_filter_clauses(filters))
     return "filtered AS (SELECT " + ", ".join(selected) + ' FROM "sales"' + where + ")"
@@ -144,8 +165,10 @@ def _require_duration_confirmations(confirmed):
     return confirmed
 
 
-def _skipped_message(invalid: int, negative: int) -> str:
+def _skipped_message(offset: int, invalid: int, negative: int) -> str:
     parts = []
+    if offset:
+        parts.append(f"{offset} 条带时区偏移的时间记录")
     if invalid:
         parts.append(f"{invalid} 条空值或无法解析的时间记录")
     if negative:
@@ -166,15 +189,22 @@ def _build_duration_sql(filters, duration, aggregate, sort, limit, schema, confi
     end_abs = q(names["end_abs"])
     group_cols = aggregate["group_by"]
     schema_columns = {column.name for column in schema.columns}
+    schema_types = {column.name: column.type.upper() for column in schema.columns}
+    start_is_text = schema_types.get(start_col, "").upper() in {"VARCHAR", "STRING", "TEXT"}
+    end_is_text = schema_types.get(end_col, "").upper() in {"VARCHAR", "STRING", "TEXT"}
     extra_columns = [name for name in group_cols if name in schema_columns]
-    ctes = [_filtered_cte(filters, start_col, end_col, names, extra_columns)]
+    ctes = [_filtered_cte(
+        filters, start_col, end_col, names, extra_columns, start_is_text, end_is_text,
+    )]
+    offset = q(names["offset"])
 
     ctes.append(
         "valid AS (SELECT *, "
         f"({start_ts} AT TIME ZONE {zone}) AS {start_abs}, "
         f"({end_ts} AT TIME ZONE {zone}) AS {end_abs} "
         "FROM filtered "
-        f"WHERE {start_ts} IS NOT NULL AND {end_ts} IS NOT NULL AND {end_ts} >= {start_ts})"
+        f"WHERE NOT {offset} AND {start_ts} IS NOT NULL AND {end_ts} IS NOT NULL "
+        f"AND {end_ts} >= {start_ts})"
     )
 
     seg_start_abs = q(names["seg_start_abs"])
@@ -276,14 +306,17 @@ def _build_duration_sql(filters, duration, aggregate, sort, limit, schema, confi
         final += f' LIMIT {limit["count"]}'
     sql = "WITH " + ",\n".join(ctes) + "\n" + final
 
-    diagnostics = _filtered_cte(filters, start_col, end_col, names, [])
+    diagnostics = _filtered_cte(
+        filters, start_col, end_col, names, [], start_is_text, end_is_text,
+    )
     diagnostics_sql = (
         "WITH " + diagnostics + " "
         'SELECT COUNT(*) AS "total", '
-        f'COUNT(*) FILTER (WHERE {start_ts} IS NULL OR {end_ts} IS NULL) AS "invalid", '
-        f'COUNT(*) FILTER (WHERE {start_ts} IS NOT NULL AND {end_ts} IS NOT NULL '
+        f'COUNT(*) FILTER (WHERE {offset}) AS "offset", '
+        f'COUNT(*) FILTER (WHERE NOT {offset} AND ({start_ts} IS NULL OR {end_ts} IS NULL)) AS "invalid", '
+        f'COUNT(*) FILTER (WHERE NOT {offset} AND {start_ts} IS NOT NULL AND {end_ts} IS NOT NULL '
         f'AND {end_ts} < {start_ts}) AS "negative", '
-        f'COUNT(*) FILTER (WHERE {start_ts} IS NOT NULL AND {end_ts} IS NOT NULL '
+        f'COUNT(*) FILTER (WHERE NOT {offset} AND {start_ts} IS NOT NULL AND {end_ts} IS NOT NULL '
         f'AND {end_ts} >= {start_ts}) AS "valid" '
         "FROM filtered"
     )
@@ -326,9 +359,9 @@ def execute_plan(file_id: str, plan: dict) -> dict:
     )
     result = execute_query(file_id, sql)
     diagnostics = execute_query(file_id, diagnostics_sql)
-    row = diagnostics["rows"][0] if diagnostics["rows"] else (0, 0, 0, 0)
-    _, invalid, negative, _ = row
-    warning = _skipped_message(invalid, negative)
+    row = diagnostics["rows"][0] if diagnostics["rows"] else (0, 0, 0, 0, 0)
+    _, offset, invalid, negative, _ = row
+    warning = _skipped_message(offset, invalid, negative)
     if warning:
         result["message"] = (warning + " " + result["message"]).strip()
     return result
