@@ -663,6 +663,25 @@ def test_two_file_session_rejects_explicit_two_table_comparison(client):
     assert message["result"] is None
 
 
+@pytest.mark.parametrize("question", [
+    "比较这两张 CSV 的订单金额合计是多少？",
+    "对比这两个上传的文件的销售额",
+    "第二份的销售额是多少？",
+])
+def test_two_file_session_rejects_variants_and_ambiguous_reference(client, question):
+    session_id, _, _, _ = two_file_session(client)
+    with patch("datatalk.agent_planner._request", return_value=SALES_PLAN) as model:
+        response = client.post(f"/api/sessions/{session_id}/questions", json={"question": question})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "error"
+    assert data["code"] == "OUT_OF_SCOPE"
+    assert "rows" not in data and "sql" not in data
+    model.assert_not_called()
+    saved = client.get(f"/api/sessions/{session_id}").json()["messages"][0]
+    assert saved["status"] == "error"
+
+
 def test_two_file_session_still_runs_normal_single_table_question(client):
     session_id, first_id, second_id, _ = two_file_session(client)
     with patch("datatalk.agent_planner._request", return_value=SALES_PLAN) as model:

@@ -8,7 +8,7 @@ _TWO_FILE_PHRASES = (
     "两个表", "两张表", "两份表", "二张表", "两表", "双表",
     "两个文件", "两份文件", "这两份文件", "这两个文件",
     "两份数据", "这两份数据", "两个数据集", "两份数据集",
-    "两个csv", "两份csv", "这两份csv", "这两个csv",
+    "两个csv", "两份csv", "两张csv", "这两份csv", "这两个csv",
     "两个数据表", "两份数据表", "两张数据表", "这两张表", "这两个表",
     "这两张数据表", "这两个数据表",
 )
@@ -34,6 +34,13 @@ _TWO_FILE_EN = re.compile(
     r"(?:tables?|csvs?(?:\s+files?)?|files?|data\s*sets?|datasets?)\b",
     re.IGNORECASE,
 )
+# Restrict modifiers to common upload/selection wording so that comparisons
+# between two product categories or regions are not treated as two files.
+_TWO_UPLOADED_FILES = re.compile(
+    r"(?:这|那)?两(?:个|份|张)(?:(?:刚刚|刚|新|已|之前|最近))?"
+    r"(?:上传|导入|选择|选中|提供)(?:的)?(?:csv|文件|表|数据(?:集|表)?)"
+)
+_AMBIGUOUS_SECOND = re.compile(r"第二份(?:的|里|中|是多少|有多少|呢|[？?，,。.!！]|$)")
 
 
 def _mentions_filename(text: str, name: str, other: str) -> bool:
@@ -74,6 +81,7 @@ def two_file_question_issue(question: str, files: list[dict]) -> str | None:
     generic = (
         any(phrase in compact for phrase in _TWO_FILE_PHRASES)
         or bool(_TWO_FILE_EN.search(q))
+        or bool(_TWO_UPLOADED_FILES.search(compact))
     )
 
     both = generic or both_names or (primary_role and secondary_role)
@@ -92,5 +100,10 @@ def two_file_question_issue(question: str, files: list[dict]) -> str | None:
         return (
             f"当前问题接口只分析第一份主文件，暂不支持只针对第二份 CSV{context}提问；"
             "请在会话详情查看第二份文件信息，或新建以该文件为主文件的单文件会话。"
+        )
+    if _AMBIGUOUS_SECOND.search(compact):
+        return (
+            "无法确定‘第二份’指的是文件还是表内记录；"
+            "当前只支持分析第一份主文件，请明确指定分析对象后重新提问。"
         )
     return None

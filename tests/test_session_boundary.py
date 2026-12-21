@@ -11,6 +11,9 @@ TWO_FILES = [
 @pytest.mark.parametrize("question", [
     "比较两份表",
     "对比两个 CSV 文件",
+    "比较这两张 CSV 的订单金额合计是多少？",
+    "对比这两个上传的文件的销售额",
+    "分别统计两份刚刚导入的数据表",
     "比较这两份数据",
     "这两张表的订单金额一致吗？",
     "比较第一份和第二份",
@@ -71,6 +74,13 @@ def test_allows_single_table_questions(question):
 
 def test_single_file_session_is_not_screened():
     assert two_file_question_issue("比较两份表", TWO_FILES[:1]) is None
+
+
+def test_ambiguous_second_reference_requests_a_clear_target():
+    issue = two_file_question_issue("第二份的销售额是多少？", TWO_FILES)
+    assert issue is not None
+    assert "无法确定" in issue
+    assert "明确指定" in issue
 
 
 def test_substring_filenames_are_distinguished():
