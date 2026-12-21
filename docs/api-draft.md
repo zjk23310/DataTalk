@@ -1,6 +1,6 @@
 # 接口草案
 
-> 联调版。B 已实现上传、取表结构及受控查询；A 已实现最小提问接口。自动修复和图表仍待实现。见 [上传验证](B-upload.md) 和 [查询验证及运行说明](B-query.md)。
+> 联调版。B 已实现上传、取表结构及受控查询；A 已实现最小提问接口和 Agent 最小后端联通。自动修复和图表仍待实现。见 [上传验证](B-upload.md) 和 [查询验证及运行说明](B-query.md)。
 
 ## 上传数据（B，已实现）
 
@@ -73,6 +73,88 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 成功返回 B 的查询结果并附带 `clarifications` 和生成次数 `generation_attempts`。对确认过的销量指标和订单范围，使用保守规则检查 SQL 是否有明显不一致；未通过时使用固定反馈重新生成一次，仍无法确认则以 HTTP 200 返回 `NOT_ANALYZABLE`，不执行查询。该检查并不能证明结果正确，复杂但有效的查询也可能被拒绝。B 的安全检查仍是必经入口。无效状态、策略拒绝和服务不可用等错误使用非 2xx HTTP 状态及错误 JSON；评测客户端读取非 2xx 的响应体并记录其中的 `code`。模型请求和 DuckDB 分别有各自超时，暂未设置整条链路总超时。SQL 执行失败后的修复及图表尚未实现。
 
 明确写操作请求、预测/因果推断及部分可由表结构判断的缺失字段、字段类型问题，在澄清前处理；这只是有限规则，不代表所有问题都能提前分类。模型可以返回空 SQL、拒答 `code` 和说明；只接受下表中业务拒答码及 `POLICY_DENIED`，未知拒答码统一按 `NOT_ANALYZABLE` 处理。业务拒答返回 HTTP 200，`POLICY_DENIED` 返回 403；模型超时返回 408 `TIMEOUT`，连接、配置或上游服务故障返回 503 `DEPENDENCY_UNAVAILABLE`。错误响应没有查询结果行，模型未拒答时生成的 SQL 仍须经过 B 的安全校验。
+
+## Agent 提问（最小后端联通，已实现）
+
+`POST /api/agent/questions` 将计划器、服务端澄清状态和工具执行器串联起来，返回实际查询结果。旧的 `POST /api/questions` 保持不变。当前只支持单表 `filter`、`calculate_duration`、`aggregate`、`sort`、`limit`，未实现前端、SQLite、多表比较和预测。
+
+### 首次提问
+
+```json
+{"file_id":"...","question":"各应用的使用时长是多少？","session_id":"可选"}
+```
+
+- `file_id` 必须对应当前上传文件；不存在或已被新上传替换时返回 404。
+- `session_id` 可选；不传时服务端生成并返回，后续澄清必须带回同一个值。
+- 请求模型不允许额外字段：客户端提交 `plan`、`pending_plan`、`confirmed` 等会被 422 拒绝；服务端只使用自己保存的计划和确认状态。
+
+需要澄清时返回：
+
+```json
+{
+  "status": "clarification_required",
+  "session_id": "...",
+  "clarification_id": "...",
+  "id": "timezone",
+  "question": "开始和结束时间采用哪个时区？",
+  "options": {"UTC": "UTC", "Asia/Shanghai": "中国标准时间（上海）"}
+}
+```
+
+- `clarification_id` 为一次性令牌；`id` 为当前澄清项（`input_unit`、`output_unit`、`unit`、`timezone`、`cross_day`、`overlap`）。已有时长列求和/均值分别确认原始单位和输出单位；起止时间计算的 `unit` 为输出单位。
+- 服务端在单进程内存中保存已验证的 `pending_plan`、累计选择、原问题、文件、会话和当前澄清项；15 分钟过期；响应不返回 `pending_plan`。
+- 同一计划可能连续返回多个澄清；每次有效选择都会生成新的 `clarification_id` 并消耗旧令牌。
+- 无效选项、错误文件/会话/原问题不会消耗令牌；有效选择会消耗令牌，后续规划或执行失败时需重新提问；令牌过期、文件被替换或服务重启后同样需要重新提问。
+
+### 继续澄清
+
+```json
+{
+  "file_id": "...",
+  "session_id": "...",
+  "clarification_id": "...",
+  "choice": "Asia/Shanghai"
+}
+```
+
+- `session_id`、`clarification_id`、`choice` 必填；可额外提供 `question`，但必须与服务端保存的原问题一致。
+- 服务端从内存状态读取 `pending_plan` 和累计 `answers`，重新调用计划器校验，不读取客户端计划或确认。
+- 仍有后续澄清时返回新的 `clarification_required`；全部确认完成后调用执行器。
+
+### 最终成功
+
+```json
+{
+  "status": "success",
+  "session_id": "...",
+  "columns": ["应用", "value"],
+  "rows": [["浏览器", 210.0]],
+  "source": "sample_time.csv",
+  "sql": "WITH ... SELECT ...",
+  "message": "...",
+  "clarifications": {"timezone": "Asia/Shanghai", "cross_day": "split", "overlap": "separate", "unit": "minutes"},
+  "plan": {
+    "status": "ready",
+    "steps": [
+      {"tool": "calculate_duration", "arguments": {"start": "开始时间", "end": "结束时间"}},
+      {"tool": "aggregate", "arguments": {"measure": "duration_seconds", "operation": "sum", "group_by": ["应用"], "measure_kind": "duration"}}
+    ],
+    "confirmed": {"timezone": "Asia/Shanghai", "cross_day": "split", "overlap": "separate", "unit": "minutes"}
+  }
+}
+```
+
+- `columns`/`rows`/`source`/`sql`/`message` 来自执行器；执行前再次校验文件、计划和参数，并复用只读 DuckDB 安全与资源限制。
+- 已有时长列求和或均值成功时，`unit` 为结果输出单位（`seconds` / `minutes` / `hours`）；`clarifications` 包含 `input_unit` 和 `output_unit`。`count` 是记录数，不做时长单位换算。
+- `clarifications` 为服务端累计确认结果；`plan` 为最终验证后的计划。客户端不能提供或覆盖这些值。
+- 时间差及异常时间文本的处理见 [执行器接口](agent-executor.md)。
+
+### 状态、错误与范围
+
+- 澄清状态仅在当前单进程内存中保存；服务重启后失效。当前没有 SQLite 历史记录、持久化会话或跨设备恢复。
+- 计划校验失败（非法工具、字段、顺序等）返回 HTTP 200 和 `{"status":"error","code":"NOT_ANALYZABLE","message":"..."}`；模型拒答按业务错误返回（`POLICY_DENIED` 为 403）；模型超时为 408 `TIMEOUT`；模型不可用为 503 `DEPENDENCY_UNAVAILABLE`。
+- 文件失效返回 404；澄清失效、会话/问题不匹配或选项非法返回 400 `INVALID_ARGUMENT`；执行阶段的安全拒绝、资源超时和查询错误沿用执行器与现有 `DataError` 错误码，不返回部分结果行。
+- 暂不实现前端、SQLite、多表比较、预测和 HTTP 之外的 Agent 能力；未替换旧 `/api/questions`。
 
 ## 模块当前 Python 接口
 

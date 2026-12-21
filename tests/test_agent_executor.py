@@ -83,6 +83,16 @@ def test_accepts_planner_ready_plan_with_confirmed(sample_file):
     assert result["rows"] == [["食品", 785], ["家居", 532], ["文具", 330]]
 
 
+def test_duration_unit_confirmation_required_before_execution():
+    file_id = upload_csv("time.csv", "应用,使用时长\n浏览器,120\n".encode())["file_id"]
+    candidate = plan(aggregate(measure="使用时长", group_by=["应用"], measure_kind="duration"),
+                     confirmed={"input_unit": "minutes"})
+    with pytest.raises(DataError) as err:
+        execute_plan(file_id, candidate)
+    assert err.value.code == "INVALID_ARGUMENT"
+    assert "原始单位和输出单位" in err.value.message
+
+
 @pytest.mark.parametrize("candidate", [
     plan(aggregate(measure="不存在")),
     plan({"tool": "filter", "arguments": {"field": "不存在", "operator": "eq", "value": "x"}}, aggregate()),

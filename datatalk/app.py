@@ -12,6 +12,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
+from .agent_api import router as agent_router
 from .data_service import upload_csv
 from .errors import DataError
 from .ingestion import MAX_FILE_BYTES, TOO_LARGE
@@ -30,6 +31,7 @@ app.add_middleware(
     allow_headers=["Content-Type"],
 )
 app.include_router(question_router)
+app.include_router(agent_router)
 MAX_REQUEST_BYTES = MAX_FILE_BYTES + 64 * 1024
 
 
