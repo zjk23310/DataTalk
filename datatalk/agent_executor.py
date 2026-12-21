@@ -1,9 +1,10 @@
-"""Execute a bounded filter/aggregate/sort/limit plan on the current CSV.
+"""Execute a bounded analysis plan on the current CSV.
 
-The plan is re-validated against the current file before SQL is built. Only
+Plans are re-validated against the current file before SQL is built. Only
 validated field names and safely quoted literals enter the generated SQL, which
-is then executed through the existing read-only DuckDB safety path. SQL text
-from the model is never accepted.
+is executed through the existing read-only DuckDB safety path. SQL text from
+the model is never accepted. Length calculations use the user-confirmed
+timezone, cross-day, overlap and output-unit settings.
 """
 
 import math
@@ -14,6 +15,24 @@ from .errors import DataError
 from .sql_generator import GenerationError
 
 _OPERATORS = {"eq": "=", "ne": "<>", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
+_DURATION_CONFIRMATIONS = {
+    "timezone": {"UTC", "Asia/Shanghai"},
+    "cross_day": {"split", "start_day"},
+    "overlap": {"separate", "union"},
+    "unit": {"seconds", "minutes", "hours"},
+}
+_CONFIRMATION_LABELS = {
+    "timezone": "时区",
+    "cross_day": "跨天规则",
+    "overlap": "重叠规则",
+    "unit": "输出单位",
+}
+_UNIT_DIVISOR = {"seconds": 1.0, "minutes": 60.0, "hours": 3600.0}
+_INTERNAL_KEYS = (
+    "start_ts", "end_ts", "start_abs", "end_abs", "i", "day_start", "next_day",
+    "seg_start", "seg_end", "seg_start_abs", "seg_end_abs", "prev_end",
+    "new_island", "island",
+)
 
 
 def _identifier(name: str) -> str:
@@ -32,12 +51,25 @@ def _literal(value) -> str:
     raise DataError("INVALID_ARGUMENT", "筛选值无效。")
 
 
-def _build_sql(plan: dict) -> str:
-    filters, aggregate, sort, limit = [], None, None, None
+def _filter_clauses(filters) -> list[str]:
+    return [
+        f'{_identifier(a["field"])} {_OPERATORS[a["operator"]]} {_literal(a["value"])}'
+        for a in filters
+    ]
+
+
+def _where_sql(clauses: list[str]) -> str:
+    return " WHERE " + " AND ".join(clauses) if clauses else ""
+
+
+def _split_steps(plan: dict):
+    filters, duration, aggregate, sort, limit = [], None, None, None, None
     for step in plan["steps"]:
         tool, args = step["tool"], step["arguments"]
         if tool == "filter":
             filters.append(args)
+        elif tool == "calculate_duration":
+            duration = args
         elif tool == "aggregate":
             aggregate = args
         elif tool == "sort":
@@ -45,11 +77,15 @@ def _build_sql(plan: dict) -> str:
         elif tool == "limit":
             limit = args
         else:
-            raise DataError("NOT_SUPPORTED", "当前执行器仅支持 filter、aggregate、sort、limit 工具组合。")
-    clauses = [
-        f'{_identifier(a["field"])} {_OPERATORS[a["operator"]]} {_literal(a["value"])}'
-        for a in filters
-    ]
+            raise DataError(
+                "NOT_SUPPORTED",
+                "当前执行器仅支持 filter、calculate_duration、aggregate、sort、limit 工具组合。",
+            )
+    return filters, duration, aggregate, sort, limit
+
+
+def _simple_sql(filters, aggregate, sort, limit) -> str:
+    clauses = _filter_clauses(filters)
     groups = aggregate["group_by"]
     selected = [_identifier(name) for name in groups]
     selected.append(
@@ -67,21 +103,232 @@ def _build_sql(plan: dict) -> str:
     return sql
 
 
+def _internal_names(schema) -> dict[str, str]:
+    used = {column.name.casefold() for column in schema.columns} | {
+        "duration_seconds", "duration_date", "value",
+    }
+    names = {}
+    for key in _INTERNAL_KEYS:
+        name = f"__dt_{key}"
+        while name.casefold() in used:
+            name += "_"
+        used.add(name.casefold())
+        names[key] = name
+    return names
+
+
+def _filtered_cte(filters, start_col, end_col, names, extra_columns) -> str:
+    selected = [_identifier(name) for name in extra_columns]
+    selected.append(
+        f'TRY_CAST({_identifier(start_col)} AS TIMESTAMP) AS {_identifier(names["start_ts"])}'
+    )
+    selected.append(
+        f'TRY_CAST({_identifier(end_col)} AS TIMESTAMP) AS {_identifier(names["end_ts"])}'
+    )
+    where = _where_sql(_filter_clauses(filters))
+    return "filtered AS (SELECT " + ", ".join(selected) + ' FROM "sales"' + where + ")"
+
+
+def _require_duration_confirmations(confirmed):
+    if not isinstance(confirmed, dict):
+        raise DataError("INVALID_ARGUMENT", "计算时长需要确认时区、跨天、重叠和输出单位。")
+    missing = [key for key in _DURATION_CONFIRMATIONS if key not in confirmed]
+    if missing:
+        labels = "、".join(_CONFIRMATION_LABELS[key] for key in missing)
+        raise DataError("INVALID_ARGUMENT", f"计算时长缺少必要确认：{labels}。")
+    if any(key not in _DURATION_CONFIRMATIONS for key in confirmed):
+        raise DataError("INVALID_ARGUMENT", "计算时长的确认项无效。")
+    for key, options in _DURATION_CONFIRMATIONS.items():
+        if not isinstance(confirmed[key], str) or confirmed[key] not in options:
+            raise DataError("INVALID_ARGUMENT", f"无效的{_CONFIRMATION_LABELS[key]}确认值。")
+    return confirmed
+
+
+def _skipped_message(invalid: int, negative: int) -> str:
+    parts = []
+    if invalid:
+        parts.append(f"{invalid} 条空值或无法解析的时间记录")
+    if negative:
+        parts.append(f"{negative} 条结束早于开始的记录")
+    if not parts:
+        return ""
+    return "已跳过 " + "、".join(parts) + "。"
+
+
+def _build_duration_sql(filters, duration, aggregate, sort, limit, schema, confirmed):
+    names = _internal_names(schema)
+    q = _identifier
+    start_col, end_col = duration["start"], duration["end"]
+    zone = _literal(confirmed["timezone"])
+    start_ts = q(names["start_ts"])
+    end_ts = q(names["end_ts"])
+    start_abs = q(names["start_abs"])
+    end_abs = q(names["end_abs"])
+    group_cols = aggregate["group_by"]
+    schema_columns = {column.name for column in schema.columns}
+    extra_columns = [name for name in group_cols if name in schema_columns]
+    ctes = [_filtered_cte(filters, start_col, end_col, names, extra_columns)]
+
+    ctes.append(
+        "valid AS (SELECT *, "
+        f"({start_ts} AT TIME ZONE {zone}) AS {start_abs}, "
+        f"({end_ts} AT TIME ZONE {zone}) AS {end_abs} "
+        "FROM filtered "
+        f"WHERE {start_ts} IS NOT NULL AND {end_ts} IS NOT NULL AND {end_ts} >= {start_ts})"
+    )
+
+    seg_start_abs = q(names["seg_start_abs"])
+    seg_end_abs = q(names["seg_end_abs"])
+    if confirmed["cross_day"] == "split":
+        i = q(names["i"])
+        day_start = q(names["day_start"])
+        next_day = q(names["next_day"])
+        seg_start = q(names["seg_start"])
+        seg_end = q(names["seg_end"])
+        ctes.append(
+            "expanded AS (SELECT *, "
+            "UNNEST(RANGE(0, DATE_DIFF('day', CAST("
+            f"{start_ts} AS DATE), CAST({end_ts} AS DATE)) + 1)) AS {i} "
+            "FROM valid)"
+        )
+        ctes.append(
+            "day_bounds AS (SELECT *, "
+            f"CAST(CAST({start_ts} AS DATE) + CAST({i} AS INTEGER) AS TIMESTAMP) AS {day_start}, "
+            f"CAST(CAST({start_ts} AS DATE) + CAST({i} AS INTEGER) + 1 AS TIMESTAMP) AS {next_day} "
+            "FROM expanded)"
+        )
+        ctes.append(
+            "segments AS (SELECT *, "
+            f"GREATEST({start_ts}, {day_start}) AS {seg_start}, "
+            f"LEAST({end_ts}, {next_day}) AS {seg_end} "
+            "FROM day_bounds)"
+        )
+        ctes.append(
+            "intervals AS (SELECT *, "
+            f'CAST({seg_start} AS DATE) AS "duration_date", '
+            f"({seg_start} AT TIME ZONE {zone}) AS {seg_start_abs}, "
+            f"({seg_end} AT TIME ZONE {zone}) AS {seg_end_abs}, "
+            f'EPOCH({seg_end} AT TIME ZONE {zone}) - EPOCH({seg_start} AT TIME ZONE {zone}) AS "duration_seconds" '
+            "FROM segments "
+            f"WHERE {seg_end} > {seg_start} OR {start_ts} = {end_ts})"
+        )
+    else:
+        ctes.append(
+            "intervals AS (SELECT *, "
+            f'CAST({start_ts} AS DATE) AS "duration_date", '
+            f"{start_abs} AS {seg_start_abs}, "
+            f"{end_abs} AS {seg_end_abs}, "
+            f'EPOCH({end_abs}) - EPOCH({start_abs}) AS "duration_seconds" '
+            "FROM valid)"
+        )
+
+    base_cte = "intervals"
+    if confirmed["overlap"] == "union":
+        group_sql = ", ".join(q(name) for name in group_cols)
+        partition = f"PARTITION BY {group_sql} " if group_sql else ""
+        ctes.append(
+            "ordered AS (SELECT *, "
+            f"MAX({seg_end_abs}) OVER ({partition}ORDER BY {seg_start_abs}, {seg_end_abs} "
+            f"ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS {q(names['prev_end'])} "
+            "FROM intervals)"
+        )
+        ctes.append(
+            "marked AS (SELECT *, "
+            f"CASE WHEN {q(names['prev_end'])} IS NULL OR {seg_start_abs} >= {q(names['prev_end'])} "
+            f"THEN 1 ELSE 0 END AS {q(names['new_island'])} "
+            "FROM ordered)"
+        )
+        ctes.append(
+            "islands AS (SELECT *, "
+            f"SUM({q(names['new_island'])}) OVER ({partition}ORDER BY {seg_start_abs}, {seg_end_abs} "
+            f"ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS {q(names['island'])} "
+            "FROM marked)"
+        )
+        merged_select = [q(name) for name in group_cols]
+        merged_select.extend([
+            f"MIN({seg_start_abs}) AS {seg_start_abs}",
+            f"MAX({seg_end_abs}) AS {seg_end_abs}",
+            f'EPOCH(MAX({seg_end_abs})) - EPOCH(MIN({seg_start_abs})) AS "duration_seconds"',
+        ])
+        merged_group = ", ".join([q(name) for name in group_cols] + [q(names["island"])])
+        ctes.append(
+            "merged AS (SELECT " + ", ".join(merged_select)
+            + " FROM islands GROUP BY " + merged_group + ")"
+        )
+        base_cte = "merged"
+
+    measure = q(aggregate["measure"])
+    operation = aggregate["operation"]
+    if operation == "count":
+        value_expr = f"COUNT({measure})"
+    else:
+        value_expr = f'{"SUM" if operation == "sum" else "AVG"}({measure})'
+        divisor = _UNIT_DIVISOR[confirmed["unit"]]
+        if divisor != 1:
+            value_expr = f"({value_expr} / {divisor})"
+    selected = [q(name) for name in group_cols] + [f'{value_expr} AS "value"']
+    final = "SELECT " + ", ".join(selected) + f" FROM {base_cte}"
+    if group_cols:
+        final += " GROUP BY " + ", ".join(q(name) for name in group_cols)
+    if sort:
+        final += f' ORDER BY {q(sort["field"])} {sort["direction"].upper()}'
+    if limit:
+        final += f' LIMIT {limit["count"]}'
+    sql = "WITH " + ",\n".join(ctes) + "\n" + final
+
+    diagnostics = _filtered_cte(filters, start_col, end_col, names, [])
+    diagnostics_sql = (
+        "WITH " + diagnostics + " "
+        'SELECT COUNT(*) AS "total", '
+        f'COUNT(*) FILTER (WHERE {start_ts} IS NULL OR {end_ts} IS NULL) AS "invalid", '
+        f'COUNT(*) FILTER (WHERE {start_ts} IS NOT NULL AND {end_ts} IS NOT NULL '
+        f'AND {end_ts} < {start_ts}) AS "negative", '
+        f'COUNT(*) FILTER (WHERE {start_ts} IS NOT NULL AND {end_ts} IS NOT NULL '
+        f'AND {end_ts} >= {start_ts}) AS "valid" '
+        "FROM filtered"
+    )
+    return sql, diagnostics_sql
+
+
 def execute_plan(file_id: str, plan: dict) -> dict:
     """Re-validate and execute a plan; raise DataError with a readable message.
 
-    Accepts a ready plan from ``agent_planner`` (an optional ``confirmed`` key
-    is ignored here). Only plans made of filter, aggregate, sort and limit are
-    supported; plans using calculate_duration are rejected.
+    Accepts a ready plan from ``agent_planner``. A plan containing
+    ``calculate_duration`` must carry confirmed timezone, cross_day, overlap
+    and unit choices; missing or invalid choices are rejected before any query
+    runs. Other plans keep the filter/aggregate/sort/limit behaviour.
     """
     schema = get_schema(file_id)
     candidate = plan
+    confirmed = None
     if isinstance(plan, dict) and "confirmed" in plan:
         if not isinstance(plan["confirmed"], dict):
             raise DataError("INVALID_ARGUMENT", "计划格式不符合要求。")
+        confirmed = plan["confirmed"]
         candidate = {key: value for key, value in plan.items() if key != "confirmed"}
     try:
         checked = validate_plan(candidate, schema)
     except GenerationError as exc:
         raise DataError("INVALID_ARGUMENT", str(exc)) from None
-    return execute_query(file_id, _build_sql(checked))
+
+    filters, duration, aggregate, sort, limit = _split_steps(checked)
+    if duration is None:
+        return execute_query(file_id, _simple_sql(filters, aggregate, sort, limit))
+
+    confirmed = _require_duration_confirmations(confirmed)
+    if aggregate["measure"] != "duration_seconds":
+        raise DataError("INVALID_ARGUMENT", "计算时长后的聚合必须使用 duration_seconds。")
+    if "duration_seconds" in aggregate["group_by"]:
+        raise DataError("NOT_SUPPORTED", "暂不支持按 duration_seconds 分组。")
+
+    sql, diagnostics_sql = _build_duration_sql(
+        filters, duration, aggregate, sort, limit, schema, confirmed,
+    )
+    result = execute_query(file_id, sql)
+    diagnostics = execute_query(file_id, diagnostics_sql)
+    row = diagnostics["rows"][0] if diagnostics["rows"] else (0, 0, 0, 0)
+    _, invalid, negative, _ = row
+    warning = _skipped_message(invalid, negative)
+    if warning:
+        result["message"] = (warning + " " + result["message"]).strip()
+    return result

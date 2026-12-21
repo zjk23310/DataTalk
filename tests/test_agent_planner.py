@@ -98,3 +98,18 @@ def test_duration_then_aggregate_then_sort():
     answers = {"timezone": "Asia/Shanghai", "cross_day": "split", "overlap": "separate", "unit": "minutes"}
     result = plan_analysis("各应用的时长排名", INTERVAL, confirmed=answers, pending_plan=plan, **CONFIG)
     assert [s["tool"] for s in result["steps"]] == ["calculate_duration", "aggregate", "sort"]
+
+
+def test_calculate_duration_exposes_date_for_grouping():
+    plan = {"status": "ready", "steps": [
+        INTERVAL_PLAN["steps"][0],
+        {"tool": "aggregate", "arguments": {
+            "measure": "duration_seconds", "operation": "sum",
+            "group_by": ["duration_date"], "measure_kind": "duration",
+        }},
+    ]}
+    result = validate_plan(plan, INTERVAL)
+    assert result["steps"][1]["arguments"]["group_by"] == ["duration_date"]
+    conflict = TableSchema("sales", INTERVAL.columns + (Column("duration_date", "VARCHAR"),))
+    with pytest.raises(GenerationError):
+        validate_plan(plan, conflict)

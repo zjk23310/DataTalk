@@ -108,17 +108,6 @@ def test_reject_illegal_tool_or_extra_sql(sample_file, candidate):
     assert err.value.message
 
 
-def test_duration_plan_is_reported_unsupported(sample_file):
-    candidate = plan(
-        {"tool": "calculate_duration", "arguments": {"start": "订单日期", "end": "商品名称"}},
-        aggregate(measure="duration_seconds", group_by=["商品类别"], measure_kind="duration"),
-    )
-    with pytest.raises(DataError) as err:
-        execute_plan(sample_file, candidate)
-    assert err.value.code == "NOT_SUPPORTED"
-    assert "filter、aggregate、sort、limit" in err.value.message
-
-
 @pytest.mark.parametrize("count", [0, 101])
 def test_reject_limit_outside_bounds(sample_file, count):
     with pytest.raises(DataError) as err:

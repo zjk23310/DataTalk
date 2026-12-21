@@ -15,10 +15,11 @@ _ALLOWED = frozenset("""
     Count Sum Avg Min Max Round Abs Ceil Floor
     Cast TryCast DataType DataTypeParam TimeToStr TimestampTrunc DateTrunc
     Extract Year Quarter Month Day Var
+    AtTimeZone TimeToUnix DateDiff GenerateSeries Explode Window WindowSpec Greatest Least
 """.split())
 _UNITS = {"YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "DOW", "ISODOW", "DOY"}
 _TYPES = {"INT", "INTEGER", "BIGINT", "DOUBLE", "DECIMAL", "DATE", "TIMESTAMP",
-          "VARCHAR", "TEXT", "BOOLEAN"}
+          "TIMESTAMPNTZ", "VARCHAR", "TEXT", "BOOLEAN"}
 
 
 def denied() -> DataError:
