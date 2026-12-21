@@ -34,6 +34,16 @@ TIME_PLAN = {
         {"tool": "sort", "arguments": {"field": "value", "direction": "desc"}},
     ],
 }
+STATUS_COMPARE_PLAN = {
+    "status": "ready",
+    "steps": [
+        {"tool": "aggregate", "arguments": {
+            "measure": "订单金额", "operation": "sum",
+            "group_by": ["订单状态"], "measure_kind": "other",
+        }},
+        {"tool": "sort", "arguments": {"field": "value", "direction": "desc"}},
+    ],
+}
 SALES_QUESTION = "已完成订单的订单金额合计是多少？"
 TIME_QUESTION = "各应用的使用时长是多少？"
 SALES_ROWS = [["食品", 650], ["家居", 532], ["文具", 250]]
@@ -622,3 +632,84 @@ def test_delete_two_file_session_cleans_up_both_files(client):
     assert client.get(f"/api/sessions/{session_id}").status_code == 404
     assert history.get_store().get_file(first_id) is None
     assert history.get_store().get_file(second_id) is None
+
+
+def test_two_file_session_rejects_explicit_two_table_comparison(client):
+    session_id, first_id, second_id, _ = two_file_session(client)
+    with patch("datatalk.agent_planner._request", return_value=SALES_PLAN) as model:
+        response = client.post(
+            f"/api/sessions/{session_id}/questions",
+            json={"question": "比较两份 CSV 的订单金额合计是多少？"},
+        )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "error"
+    assert data["code"] == "OUT_OF_SCOPE"
+    assert "暂不支持" in data["message"]
+    assert "双表" in data["message"]
+    assert "sample_sales.csv" in data["message"]
+    assert "sample_time.csv" in data["message"]
+    assert "rows" not in data and "columns" not in data and "sql" not in data
+    assert data["message_id"]
+    assert data["session_id"] == session_id
+    model.assert_not_called()
+
+    detail = client.get(f"/api/sessions/{session_id}").json()
+    assert len(detail["messages"]) == 1
+    message = detail["messages"][0]
+    assert message["status"] == "error"
+    assert message["error"]["code"] == "OUT_OF_SCOPE"
+    assert "暂不支持" in message["error"]["message"]
+    assert message["result"] is None
+
+
+def test_two_file_session_still_runs_normal_single_table_question(client):
+    session_id, first_id, second_id, _ = two_file_session(client)
+    with patch("datatalk.agent_planner._request", return_value=SALES_PLAN) as model:
+        response = client.post(
+            f"/api/sessions/{session_id}/questions",
+            json={"question": SALES_QUESTION},
+        )
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["status"] == "success"
+    assert data["rows"] == SALES_ROWS
+    assert data["source"] == "sample_sales.csv"
+    assert model.call_count == 1
+    detail = client.get(f"/api/sessions/{session_id}").json()
+    assert detail["messages"][0]["status"] == "success"
+
+
+def test_two_file_session_allows_single_table_comparison_question(client):
+    session_id, first_id, second_id, _ = two_file_session(client)
+    question = "比较已完成和已取消订单的订单金额"
+    with patch("datatalk.agent_planner._request", return_value=STATUS_COMPARE_PLAN) as model:
+        response = client.post(
+            f"/api/sessions/{session_id}/questions",
+            json={"question": question},
+        )
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["status"] == "success"
+    assert data["source"] == "sample_sales.csv"
+    assert data["rows"] == [["已完成", 1432], ["已取消", 215]]
+    assert model.call_count == 1
+
+
+def test_two_file_session_rejects_question_about_second_file_only(client):
+    session_id, first_id, second_id, _ = two_file_session(client)
+    with patch("datatalk.agent_planner._request", return_value=SALES_PLAN) as model:
+        response = client.post(
+            f"/api/sessions/{session_id}/questions",
+            json={"question": "第二份 CSV 的订单金额合计是多少？"},
+        )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "error"
+    assert data["code"] == "OUT_OF_SCOPE"
+    assert "只分析第一份主文件" in data["message"]
+    assert "第二份" in data["message"]
+    model.assert_not_called()
+    detail = client.get(f"/api/sessions/{session_id}").json()
+    assert detail["messages"][0]["status"] == "error"
+    assert detail["messages"][0]["error"]["code"] == "OUT_OF_SCOPE"

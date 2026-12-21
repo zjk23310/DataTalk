@@ -13,6 +13,7 @@ from .config import load_config
 from .data_service import activate_file, get_schema
 from .errors import DataError
 from .history import CLARIFICATION_TTL_SECONDS, get_store
+from .session_boundary import two_file_question_issue
 from .sql_generator import GenerationError, ModelRefusal, ModelTimeout
 
 router = APIRouter()
@@ -186,6 +187,9 @@ def _load_and_activate(session: dict, store) -> tuple[str, dict]:
 def _ask_initial(session_id: str, session: dict, question: str, store) -> dict:
     message_id = store.add_message(session_id, question)
     answers: dict = {}
+    issue = two_file_question_issue(question, session.get("files") or [])
+    if issue:
+        return _business_error(message_id, session_id, "OUT_OF_SCOPE", issue, store, answers)
     try:
         _ensure_session_files(session, store)
         file_id, _ = _load_and_activate(session, store)

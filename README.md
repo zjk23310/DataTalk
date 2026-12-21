@@ -74,7 +74,7 @@ HTTP 联调方式：安装 `requirements.txt` 后运行 `.venv\Scripts\python.ex
 
 - `POST /api/sessions` 从已上传的 `file_id` 创建会话；`GET /api/sessions` 查看列表；`GET /api/sessions/{session_id}` 打开并回看问题、确认口径、结果和 SQL。响应保留 `file` 主文件兼容字段，并新增 `files`（1 至 2 份）、`files_available`、`files_message`。
 - `POST /api/sessions/{session_id}/files` 关联第二份 CSV；`DELETE /api/sessions/{session_id}/files/{file_id}` 移除第二份 CSV。第一份主文件不能单独移除；第二份缺失时可移除后回到单文件分析。
-- `POST /api/sessions/{session_id}/questions` 在会话中首次提问或继续澄清；单文件行为不变，双文件会话要求两份文件都完整可用，但当前仍只使用主文件做单表 Agent 分析，不实现跨表比较。`DELETE /api/sessions/{session_id}` 删除会话并清理不再被引用的文件。
+- `POST /api/sessions/{session_id}/questions` 在会话中首次提问或继续澄清；单文件行为不变，双文件会话要求两份文件都完整可用，但当前仍只使用主文件做单表 Agent 分析。明确要求双表比较、跨表关联/合并或只针对第二份文件的提问会返回 `OUT_OF_SCOPE`，不会把主文件结果当作比较结果；普通单表提问（包括主文件内部不同类别/状态的比较）继续执行。`DELETE /api/sessions/{session_id}` 删除会话并清理不再被引用的文件。
 - 原始 CSV 默认保存在 `uploads/files/<file_id>.csv`，SQLite 默认保存在 `uploads/history.sqlite3`；可用环境变量 `DATATALK_DATA_DIR` 修改目录。两个位置都已忽略提交。
 - 服务重启后，历史列表、详情和两份文件关联都可恢复；继续提问会从磁盘重新载入主文件。任一文件缺失时详情仍可打开并用 `files_message` 提示；内容变化通过 SHA-256 发现。待确认澄清状态也会保存，重启后可在 15 分钟内继续。
 - 请求和响应示例、存储结构、旧数据库迁移、测试范围和后续双表比较接入建议见 [历史会话](docs/history-sessions.md) 和 [接口草案](docs/api-draft.md)。本次未修改前端页面。
@@ -87,7 +87,7 @@ HTTP 联调方式：安装 `requirements.txt` 后运行 `.venv\Scripts\python.ex
 .venv\Scripts\python.exe -m pytest -q tests
 ```
 
-测试使用临时 `DATATALK_DATA_DIR`，覆盖历史会话重启恢复、连续澄清恢复、两份 CSV 关联/移除与重启恢复、任一文件缺失/内容变化、旧单文件数据库迁移等场景，不会在仓库中生成 SQLite 数据库或上传文件。
+测试使用临时 `DATATALK_DATA_DIR`，覆盖历史会话重启恢复、连续澄清恢复、两份 CSV 关联/移除与重启恢复、任一文件缺失/内容变化、旧单文件数据库迁移、双表比较请求被拒绝且不调用计划器、普通单表提问与主文件内部比较仍成功等场景，不会在仓库中生成 SQLite 数据库或上传文件。
 
 技术方向暂定为 FastAPI、DuckDB 和 ECharts；对话流程可使用 LangGraph 或简单 Python 状态流程，最终选择以 PoC 和团队决策为准。
 
