@@ -7,6 +7,7 @@ const ALL_CODES: ErrorCode[] = [
   'NO_SUCH_FIELD',
   'UNSUPPORTED_FIELD',
   'NOT_ANALYZABLE',
+  'NOT_SUPPORTED',
   'INVALID_ARGUMENT',
   'POLICY_DENIED',
   'TIMEOUT',
@@ -16,7 +17,7 @@ const ALL_CODES: ErrorCode[] = [
 ];
 
 describe('errorMeta', () => {
-  it('defines explicit behavior for all 10 api-draft error codes', () => {
+  it('defines explicit behavior for all documented error codes', () => {
     for (const code of ALL_CODES) {
       const behavior = getErrorBehavior(code);
       expect(behavior.code).toBe(code);
@@ -39,5 +40,12 @@ describe('errorMeta', () => {
     const behavior = getErrorBehavior('INVALID_ARGUMENT', 404);
     expect(behavior.suggestReupload).toBe(true);
     expect(behavior.title).toContain('重新上传');
+  });
+
+  it('describes Agent NOT_SUPPORTED as a capability limit', () => {
+    const behavior = getErrorBehavior('NOT_SUPPORTED');
+    expect(behavior.title).toContain('暂不支持');
+    expect(behavior.isRefuse).toBe(false);
+    expect(behavior.retryable).toBe(false);
   });
 });

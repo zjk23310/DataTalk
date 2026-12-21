@@ -78,6 +78,8 @@ HTTP 联调方式：安装 `requirements.txt` 后运行 `.venv\Scripts\python.ex
 - 服务重启后，历史列表和详情可读；继续提问会从磁盘重新载入 CSV。文件缺失时详情仍可打开并提示重新上传；内容变化会通过 SHA-256 校验发现。待确认澄清状态也会保存，重启后可在 15 分钟内继续。
 - 请求和响应示例、存储结构与测试范围见 [历史会话](docs/history-sessions.md) 和 [接口草案](docs/api-draft.md)。当前分支未修改前端页面。
 
+电脑端运行与测试：在 `frontend` 目录执行 `npm install`、`npm test`、`npm run build`，再启动上面的 FastAPI 服务并打开 `http://127.0.0.1:8000/`。对话页默认使用 Agent 工具分析，可切换到经典 SQL 问答；演示模式可载入销售样例和时间样例。详见 [前端实现与联调说明](docs/C-frontend.md)。
+
 离线验证（使用本地模拟模型响应，不验证真实模型效果）：
 
 ```powershell

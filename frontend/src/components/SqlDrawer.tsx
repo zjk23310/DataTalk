@@ -2,16 +2,12 @@ import { useEffect, useState } from 'react';
 import { Check, Code2, Copy, FileSpreadsheet, ShieldCheck, X } from 'lucide-react';
 import type { SqlDrawerPayload } from '../types';
 import { tokenizeSqlLine } from '../utils/chartUtils';
+import { clarificationKeyLabel, clarificationValueLabel } from '../utils/clarification';
 
 interface SqlDrawerProps {
   payload: SqlDrawerPayload | null;
   onClose: () => void;
 }
-
-const CLARIFICATION_KEY_LABEL: Record<string, string> = {
-  metric: '指标口径',
-  order_status: '订单范围',
-};
 
 export function SqlDrawer({ payload, onClose }: SqlDrawerProps) {
   const [copied, setCopied] = useState(false);
@@ -91,7 +87,7 @@ export function SqlDrawer({ payload, onClose }: SqlDrawerProps) {
                 <div className="evidence-tags">
                   {Object.entries(payload.clarifications).map(([k, v]) => (
                     <span key={k} className="evidence-pill">
-                      {CLARIFICATION_KEY_LABEL[k] ?? k}：{v}
+                      {clarificationKeyLabel(k)}：{clarificationValueLabel(k, v)}
                     </span>
                   ))}
                 </div>
@@ -143,7 +139,7 @@ export function SqlDrawer({ payload, onClose }: SqlDrawerProps) {
           </div>
 
           <div className="drawer-footnote">
-            说明：该语句经过后端 <code>PolicyWarden</code> 语法树静态校验（单条 SELECT，无外部访问），并在
+            说明：该语句经过后端 <code>PolicyWarden</code> 语法树静态校验（单条只读查询，含 WITH … SELECT，无外部访问），并在
             DuckDB 只读事务（128 MB 内存 / 10 秒超时 / 最多 1000 行）中执行后回滚。前端不提供直接提交任意
             SQL 的入口。
           </div>

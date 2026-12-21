@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpDown,
   BarChart3,
   CheckCircle2,
@@ -13,6 +14,7 @@ import {
   Table2,
 } from 'lucide-react';
 import type { ConfirmedStep, QuerySuccessResponse, SqlDrawerPayload } from '../types';
+import { extractPlanFilters, formatAgentPlanSteps } from '../utils/agent';
 import {
   buildCsvContent,
   extractFiltersFromSql,
@@ -22,6 +24,11 @@ import {
   toNumericValue,
   type ChartKind,
 } from '../utils/chartUtils';
+import {
+  clarificationKeyLabel,
+  clarificationValueLabel,
+  resolveResultUnit,
+} from '../utils/clarification';
 import { ChartPanel } from './ChartPanel';
 
 interface ResultCardProps {
@@ -33,11 +40,6 @@ interface ResultCardProps {
 
 type ViewTab = 'table' | ChartKind;
 
-const CLARIFICATION_KEY_LABEL: Record<string, string> = {
-  metric: '指标口径',
-  order_status: '订单范围',
-};
-
 export function ResultCard({
   originalQuestion,
   data,
@@ -45,30 +47,37 @@ export function ResultCard({
   onOpenSql,
 }: ResultCardProps) {
   const chartSpec = useMemo(
-    () => inferChartSpec(data.columns, data.rows, data.chart_type),
-    [data.columns, data.rows, data.chart_type],
+    () => inferChartSpec(data.columns, data.rows, data.chart_type, Boolean(data.plan)),
+    [data.columns, data.rows, data.chart_type, data.plan],
   );
   const kpi = useMemo(() => inferKpiSummary(data.columns, data.rows), [data.columns, data.rows]);
-  const filters = useMemo(
-    () =>
-      data.filters && data.filters.length > 0
-        ? data.filters
-        : extractFiltersFromSql(data.sql),
-    [data.filters, data.sql],
-  );
+  const filters = useMemo(() => {
+    if (data.filters && data.filters.length > 0) {
+      return data.filters;
+    }
+    if (data.plan) {
+      return extractPlanFilters(data.plan);
+    }
+    return extractFiltersFromSql(data.sql);
+  }, [data.filters, data.plan, data.sql]);
 
   const mergedClarifications = useMemo(() => {
     const out: Record<string, string> = {};
-    for (const step of confirmedSteps) {
-      out[step.id] = step.choiceLabel;
-    }
     if (data.clarifications) {
-      for (const [k, v] of Object.entries(data.clarifications)) {
-        out[k] = v;
+      for (const [key, value] of Object.entries(data.clarifications)) {
+        out[key] = clarificationValueLabel(key, value);
       }
+    }
+    for (const step of confirmedSteps) {
+      out[step.id] = step.choiceLabel || clarificationValueLabel(step.id, step.choiceKey);
     }
     return out;
   }, [confirmedSteps, data.clarifications]);
+  const resultUnit = useMemo(
+    () => resolveResultUnit(data, confirmedSteps),
+    [confirmedSteps, data],
+  );
+  const planSteps = useMemo(() => formatAgentPlanSteps(data.plan), [data.plan]);
 
   const [activeView, setActiveView] = useState<ViewTab>(() =>
     chartSpec ? chartSpec.recommended : 'table',
@@ -142,10 +151,12 @@ export function ResultCard({
       <div className="result-header">
         <div className="result-header-left">
           <CheckCircle2 size={18} className="icon-green" />
-          <span className="result-title">查询结果</span>
+          <span className="result-title">{data.plan ? '分析结果' : '查询结果'}</span>
           <span className="muted-tag">
             {isEmpty ? '0 行结果' : `共 ${data.rows.length} 行 · ${data.columns.length} 列`}
           </span>
+          {data.plan ? <span className="muted-tag">Agent 工具分析</span> : null}
+          {resultUnit ? <span className="muted-tag">结果单位：{resultUnit}</span> : null}
           {data.generation_attempts && data.generation_attempts > 1 ? (
             <span className="attempt-pill">口径复核重试第 {data.generation_attempts} 次通过</span>
           ) : null}
@@ -199,6 +210,13 @@ export function ResultCard({
           </button>
         </div>
       </div>
+
+      {!isEmpty && data.message ? (
+        <div className="banner banner-warning" style={{ marginBottom: 14 }}>
+          <AlertTriangle size={16} />
+          <span>{data.message}</span>
+        </div>
+      ) : null}
 
       <div className="result-body-grid">
         <div className="result-main-col">
@@ -287,13 +305,26 @@ export function ResultCard({
             <span className="evidence-value">{data.source}</span>
           </div>
 
+          {planSteps.length > 0 && (
+            <div className="evidence-item">
+              <span className="evidence-label">分析步骤</span>
+              <div className="evidence-tags">
+                {planSteps.map((step, idx) => (
+                  <span key={`${step}-${idx}`} className="evidence-pill">
+                    {step}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="evidence-item">
             <span className="evidence-label">确认口径</span>
             {clarificationEntries.length > 0 ? (
               <div className="evidence-tags">
                 {clarificationEntries.map(([k, v]) => (
                   <span key={k} className="evidence-pill">
-                    {CLARIFICATION_KEY_LABEL[k] ?? k}：{v}
+                    {clarificationKeyLabel(k)}：{clarificationValueLabel(k, v)}
                   </span>
                 ))}
               </div>
@@ -301,6 +332,13 @@ export function ResultCard({
               <span className="evidence-value muted-cell">问题已明确或无需额外澄清</span>
             )}
           </div>
+
+          {resultUnit && (
+            <div className="evidence-item">
+              <span className="evidence-label">结果单位</span>
+              <span className="evidence-value">{resultUnit}</span>
+            </div>
+          )}
 
           <div className="evidence-item">
             <span className="evidence-label">

@@ -92,12 +92,56 @@ export function inferChartSpec(
   columns: string[],
   rows: CellValue[][],
   hintChartType?: 'bar' | 'line' | 'table' | null,
+  valueShape = false,
 ): ChartSpec | null {
   if (hintChartType === 'table') {
     return null;
   }
   if (columns.length < 2 || rows.length < 2 || rows.length > 50) {
     return null;
+  }
+
+  if (valueShape) {
+    const valueIdx = columns.length - 1;
+    if (columns[valueIdx].toLowerCase() !== 'value' || !isNumericColumn(rows, valueIdx)) {
+      return null;
+    }
+    const dimensionMeta = columns
+      .slice(0, valueIdx)
+      .map((_, idx) => ({
+        idx,
+        isTime: looksLikeTimeDimension(columns[idx], rows.map((row) => row[idx])),
+      }));
+    const categories = rows.map((row) =>
+      dimensionMeta
+        .map(({ idx, isTime }) => {
+          const raw = row[idx];
+          if (isTime) {
+            return formatTimeCategory(raw);
+          }
+          return raw === null || raw === undefined ? '空值' : String(raw);
+        })
+        .join(' · '),
+    );
+    const singleTime = dimensionMeta.length === 1 && dimensionMeta[0].isTime;
+    const recommended: ChartKind =
+      hintChartType === 'line' || hintChartType === 'bar'
+        ? hintChartType
+        : singleTime
+          ? 'line'
+          : 'bar';
+    return {
+      recommended,
+      available: ['bar', 'line'],
+      xAxisName: columns.slice(0, valueIdx).join(' · '),
+      categories,
+      series: [
+        {
+          name: columns[valueIdx],
+          values: rows.map((row) => toNumericValue(row[valueIdx])),
+        },
+      ],
+    };
   }
 
   // First column is the candidate dimension (categorical or time)
@@ -272,6 +316,18 @@ const SQL_KEYWORDS = new Set([
   'CAST',
   'OVER',
   'PARTITION',
+  'ROWS',
+  'UNBOUNDED',
+  'PRECEDING',
+  'CURRENT',
+  'ROW',
+  'FOLLOWING',
+  'FILTER',
+  'AT',
+  'TIME',
+  'ZONE',
+  'DATE',
+  'TIMESTAMP',
 ]);
 
 const SQL_FUNCTIONS = new Set([
@@ -288,6 +344,15 @@ const SQL_FUNCTIONS = new Set([
   'NULLIF',
   'LOWER',
   'UPPER',
+  'TRY_CAST',
+  'UNNEST',
+  'RANGE',
+  'DATE_DIFF',
+  'EPOCH',
+  'TIMEZONE',
+  'REGEXP_MATCHES',
+  'GREATEST',
+  'LEAST',
 ]);
 
 export function tokenizeSqlLine(line: string): SqlToken[] {
