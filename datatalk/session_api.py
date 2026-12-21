@@ -14,6 +14,7 @@ from .data_service import activate_file, get_schema
 from .errors import DataError
 from .history import CLARIFICATION_TTL_SECONDS, get_store
 from .session_boundary import two_file_question_issue
+from .two_file_comparison import execute_comparison, prepare_comparison
 from .sql_generator import GenerationError, ModelRefusal, ModelTimeout
 
 router = APIRouter()
@@ -187,8 +188,24 @@ def _load_and_activate(session: dict, store) -> tuple[str, dict]:
 def _ask_initial(session_id: str, session: dict, question: str, store) -> dict:
     message_id = store.add_message(session_id, question)
     answers: dict = {}
-    issue = two_file_question_issue(question, session.get("files") or [])
+    files = session.get("files") or []
+    if len(files) == 1 and two_file_question_issue(question, [files[0], {}]):
+        return _business_error(message_id, session_id, "INVALID_ARGUMENT", "请先添加第二份 CSV，再发起双表比较。", store, answers)
+    issue = two_file_question_issue(question, files)
     if issue:
+        if issue.startswith("当前双文件会话暂不支持双表比较") and not any(
+            word in question.lower() for word in ("合并", "关联", "连接", "join", "merge")
+        ):
+            try:
+                _ensure_session_files(session, store)
+                options, plan = prepare_comparison(session.get("files") or [], store)
+                return _process_plan_result(session_id, message_id, session["file"]["file_id"], {
+                    "status": "clarification_required", "id": "comparison_metric",
+                    "question": "请选择两份 CSV 的比较口径；合计前请确认字段含义和单位一致。",
+                    "options": options, "pending_plan": plan,
+                }, answers, store)
+            except Exception as exc:
+                return _handle_flow_exception(exc, message_id=message_id, session_id=session_id, answers=answers, store=store)
         return _business_error(message_id, session_id, "OUT_OF_SCOPE", issue, store, answers)
     try:
         _ensure_session_files(session, store)
@@ -229,6 +246,16 @@ def _ask_followup(session_id: str, session: dict, request: SessionQuestionReques
         )
         raise DataError("INVALID_ARGUMENT", "澄清状态无效，请重新提问。", 400)
     answers = {**message["answers"], rule_id: request.choice}
+    if pending_plan.get("kind") == "two_file_comparison":
+        try:
+            _ensure_session_files(session, store)
+            result = execute_comparison(session.get("files") or [], pending_plan, request.choice, store)
+            response = {**result, "message_id": message["message_id"], "session_id": session_id,
+                        "clarifications": {"comparison_metric": message["clarification_options"][request.choice]}}
+            store.update_message_success(message["message_id"], session_id, response, answers)
+            return response
+        except Exception as exc:
+            return _handle_flow_exception(exc, message_id=message["message_id"], session_id=session_id, answers=answers, store=store)
     try:
         _ensure_session_files(session, store)
         file_id, _ = _load_and_activate(session, store)

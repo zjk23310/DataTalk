@@ -634,52 +634,85 @@ def test_delete_two_file_session_cleans_up_both_files(client):
     assert history.get_store().get_file(second_id) is None
 
 
-def test_two_file_session_rejects_explicit_two_table_comparison(client):
-    session_id, first_id, second_id, _ = two_file_session(client)
-    with patch("datatalk.agent_planner._request", return_value=SALES_PLAN) as model:
-        response = client.post(
-            f"/api/sessions/{session_id}/questions",
-            json={"question": "比较两份 CSV 的订单金额合计是多少？"},
-        )
-    assert response.status_code == 200
-    data = response.json()
-    assert data["status"] == "error"
-    assert data["code"] == "OUT_OF_SCOPE"
-    assert "暂不支持" in data["message"]
-    assert "双表" in data["message"]
-    assert "sample_sales.csv" in data["message"]
-    assert "sample_time.csv" in data["message"]
-    assert "rows" not in data and "columns" not in data and "sql" not in data
-    assert data["message_id"]
-    assert data["session_id"] == session_id
-    model.assert_not_called()
-
-    detail = client.get(f"/api/sessions/{session_id}").json()
-    assert len(detail["messages"]) == 1
-    message = detail["messages"][0]
-    assert message["status"] == "error"
-    assert message["error"]["code"] == "OUT_OF_SCOPE"
-    assert "暂不支持" in message["error"]["message"]
-    assert message["result"] is None
-
-
 @pytest.mark.parametrize("question", [
+    "比较两份 CSV 的订单金额合计是多少？",
     "比较这两张 CSV 的订单金额合计是多少？",
     "对比这两个上传的文件的销售额",
-    "第二份的销售额是多少？",
 ])
-def test_two_file_session_rejects_variants_and_ambiguous_reference(client, question):
+def test_two_file_comparison_requires_confirmed_metric_and_compares_both(client, question):
+    first = upload(client, "first.csv", b"category,amount\nA,10\nB,20\n")
+    second = upload(client, "second.csv", b"category,amount\nA,100\nB,50\n")
+    session = create_session(client, first["file_id"])
+    sid = session["session_id"]
+    assert client.post(f"/api/sessions/{sid}/files", json={"file_id": second["file_id"]}).status_code == 200
+    with patch("datatalk.agent_planner._request") as model:
+        first_response = client.post(f"/api/sessions/{sid}/questions", json={"question": question}).json()
+        assert first_response["status"] == "clarification_required"
+        assert first_response["id"] == "comparison_metric"
+        choice = next(k for k, v in first_response["options"].items() if "amount" in v)
+        simulate_restart()
+        result = client.post(f"/api/sessions/{sid}/questions", json={
+            "clarification_id": first_response["clarification_id"], "choice": choice,
+        })
+        assert result.status_code == 200, result.text
+        data = result.json()
+        assert data["status"] == "success"
+        assert data["rows"] == [["第1份：first.csv", 30], ["第2份：second.csv", 150]]
+        assert len(data["sql"].split("SELECT")) == 3
+        assert client.get(f"/api/sessions/{sid}").json()["messages"][0]["status"] == "success"
+        model.assert_not_called()
+
+
+def test_two_file_comparison_count_and_changed_associations(client):
+    session_id, _, second_id, _ = two_file_session(client)
+    first = client.post(f"/api/sessions/{session_id}/questions", json={"question": "比较两份文件"}).json()
+    assert first["status"] == "clarification_required"
+    result = client.post(f"/api/sessions/{session_id}/questions", json={
+        "clarification_id": first["clarification_id"], "choice": "count",
+    })
+    assert result.status_code == 200, result.text
+    assert [row[1] for row in result.json()["rows"]] == [12, 10]
+    next_question = client.post(f"/api/sessions/{session_id}/questions", json={"question": "比较两份文件"}).json()
+    assert client.delete(f"/api/sessions/{session_id}/files/{second_id}").status_code == 200
+    rejected = client.post(f"/api/sessions/{session_id}/questions", json={
+        "clarification_id": next_question["clarification_id"], "choice": "count",
+    })
+    assert rejected.status_code == 409
+
+
+def test_ambiguous_second_reference_requires_clarification(client):
     session_id, _, _, _ = two_file_session(client)
-    with patch("datatalk.agent_planner._request", return_value=SALES_PLAN) as model:
-        response = client.post(f"/api/sessions/{session_id}/questions", json={"question": question})
-    assert response.status_code == 200
-    data = response.json()
+    with patch("datatalk.agent_planner._request") as model:
+        data = client.post(f"/api/sessions/{session_id}/questions", json={"question": "第二份的销售额是多少？"}).json()
     assert data["status"] == "error"
-    assert data["code"] == "OUT_OF_SCOPE"
-    assert "rows" not in data and "sql" not in data
+    assert "无法确定" in data["message"]
     model.assert_not_called()
-    saved = client.get(f"/api/sessions/{session_id}").json()["messages"][0]
-    assert saved["status"] == "error"
+
+
+def test_comparison_without_second_file_requests_upload(client):
+    first = upload(client, "first.csv", b"category,amount\nA,10\n")
+    sid = create_session(client, first["file_id"])["session_id"]
+    with patch("datatalk.agent_planner._request") as model:
+        result = client.post(f"/api/sessions/{sid}/questions", json={"question": "比较两张表"}).json()
+    assert result["status"] == "error"
+    assert "第二份 CSV" in result["message"]
+    model.assert_not_called()
+
+
+def test_comparison_only_offers_shared_numeric_fields_and_checks_missing_file(client):
+    first = upload(client, "same.csv", b"amount,other\n10,3\n")
+    second = upload(client, "same.csv", b"amount,other\n20,text\n")
+    sid = create_session(client, first["file_id"])["session_id"]
+    client.post(f"/api/sessions/{sid}/files", json={"file_id": second["file_id"]}).raise_for_status()
+    clarify = client.post(f"/api/sessions/{sid}/questions", json={"question": "比较两张表"}).json()
+    assert clarify["status"] == "clarification_required"
+    assert any("amount" in v for v in clarify["options"].values())
+    assert not any("other" in v for v in clarify["options"].values())
+    path = history.default_data_dir() / "files" / f"{second['file_id']}.csv"
+    path.unlink()
+    result = client.post(f"/api/sessions/{sid}/questions", json={"clarification_id": clarify["clarification_id"], "choice": "count"})
+    assert result.status_code == 404
+    assert "rows" not in result.json()
 
 
 def test_two_file_session_still_runs_normal_single_table_question(client):

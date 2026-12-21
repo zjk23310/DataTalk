@@ -72,7 +72,7 @@ export function ClarificationCard({
   onCancel,
 }: ClarificationCardProps) {
   const entries = Object.entries(options);
-  const [selectedKey, setSelectedKey] = useState<string>(entries[0]?.[0] ?? '');
+  const [selectedKey, setSelectedKey] = useState<string>(ruleId === 'comparison_metric' ? '' : entries[0]?.[0] ?? '');
 
   const isResolved = Boolean(resolvedChoiceKey);
   const isLocked = isResolved || Boolean(expiredOrCancelled) || Boolean(submitting);

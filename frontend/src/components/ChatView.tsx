@@ -25,6 +25,9 @@ interface ChatViewProps {
   questionMode: QuestionMode;
   fileUnavailable: string | null;
   classicUnavailable: boolean;
+  secondFile: string | null;
+  attachError: string | null;
+  onAttachFile: (file: File) => Promise<void>;
   onModeChange: (mode: QuestionMode) => void;
   onSendQuestion: (question: string) => void;
   onConfirmClarification: (
@@ -102,6 +105,9 @@ export function ChatView({
   questionMode,
   fileUnavailable,
   classicUnavailable,
+  secondFile,
+  attachError,
+  onAttachFile,
   onModeChange,
   onSendQuestion,
   onConfirmClarification,
@@ -115,6 +121,7 @@ export function ChatView({
   const [input, setInput] = useState('');
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const secondFileRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -269,6 +276,12 @@ export function ChatView({
       </div>
 
       <div className="chat-scroll">
+        <div className="card">
+          <input ref={secondFileRef} type="file" accept=".csv,text/csv" className="sr-only" onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void onAttachFile(file); }} />
+          {secondFile ? <span>第二份 CSV：{secondFile}</span> : <button type="button" className="btn btn-secondary" disabled={busy || Boolean(fileUnavailable)} onClick={() => secondFileRef.current?.click()}>添加第二份 CSV</button>}
+          <p className="small-text">双表可分别统计记录数或同名数值列合计；请确认单位和统计口径一致。</p>
+          {attachError && <div className="banner banner-danger" role="alert">{attachError}</div>}
+        </div>
         {fileUnavailable && <div className="banner banner-warning" role="alert">{fileUnavailable} 历史结果仍可查看。</div>}
         {questionMode === 'classic' && <p className="small-text">经典 SQL 问答不会保存到历史会话。</p>}
         {items.length === 0 ? (

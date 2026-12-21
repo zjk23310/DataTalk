@@ -76,7 +76,7 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 
 ## Agent 提问（最小后端联通，已实现）
 
-`POST /api/agent/questions` 将计划器、服务端澄清状态和工具执行器串联起来，返回实际查询结果。旧的 `POST /api/questions` 保持不变。当前只支持单表 `filter`、`calculate_duration`、`aggregate`、`sort`、`limit`；该接口本身的澄清状态仍在单进程内存中。SQLite 历史会话使用下面一节新增的 `/api/sessions` 接口。电脑网页已接入历史会话接口；历史会话支持最多两份 CSV 的后端管理，但网页暂只使用主文件；双表比较和预测尚未实现。
+`POST /api/agent/questions` 将计划器、服务端澄清状态和工具执行器串联起来，返回实际查询结果。旧的 `POST /api/questions` 保持不变。当前只支持单表 `filter`、`calculate_duration`、`aggregate`、`sort`、`limit`；该接口本身的澄清状态仍在单进程内存中。SQLite 历史会话使用下面一节新增的 `/api/sessions` 接口。电脑网页已接入历史会话接口；历史会话支持最多两份 CSV 的后端管理，网页可添加第二份文件；支持记录数及同名数值列合计的有限比较，预测尚未实现。
 
 ### 首次提问
 
@@ -154,11 +154,11 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 - 本接口的澄清状态仅在当前单进程内存中保存；服务重启后失效。需要跨重启恢复时使用下一节的历史会话接口；该接口把会话、问题、澄清状态和结果保存到 SQLite，并把原始 CSV 保存到服务端持久目录。仍未实现跨设备恢复。
 - 计划校验失败（非法工具、字段、顺序等）返回 HTTP 200 和 `{"status":"error","code":"NOT_ANALYZABLE","message":"..."}`；模型拒答按业务错误返回（`POLICY_DENIED` 为 403）；模型超时为 408 `TIMEOUT`；模型不可用为 503 `DEPENDENCY_UNAVAILABLE`。
 - 文件失效返回 404；澄清失效、会话/问题不匹配或选项非法返回 400 `INVALID_ARGUMENT`；执行阶段的安全拒绝、资源超时和查询错误沿用执行器与现有 `DataError` 错误码，不返回部分结果行。
-- 电脑网页使用历史会话接口进行 Agent 分析；历史会话已支持最多两份 CSV 的后端管理，但网页暂只使用主文件；双表比较、预测和 HTTP 之外的 Agent 能力尚未实现，旧 `/api/questions` 保留。
+- 电脑网页使用历史会话接口进行 Agent 分析；历史会话已支持最多两份 CSV 的后端管理，网页可添加第二份文件并进行有限比较；预测和 HTTP 之外的 Agent 能力尚未实现，旧 `/api/questions` 保留。
 
 ## 历史会话（SQLite + CSV，单用户最小后端，已实现）
 
-本分支按单用户、每个会话最多两份 CSV 实现历史会话的后端最小版本，不包含账号系统和跨用户隔离，仍按单个 uvicorn worker 运行。电脑网页已接入历史会话，但当前页面仍只展示和使用第一份 CSV；第二份 CSV 的关联/移除暂为后端接口。旧的 `/api/questions`、`/api/agent/questions` 和 `/api/files` 保持兼容；历史会话使用 `/api/sessions` 接口。实现和测试说明见 [历史会话](history-sessions.md)。
+本分支按单用户、每个会话最多两份 CSV 实现历史会话的后端最小版本，不包含账号系统和跨用户隔离，仍按单个 uvicorn worker 运行。电脑网页已接入历史会话，页面可添加第二份 CSV；移除第二份文件暂为后端接口。旧的 `/api/questions`、`/api/agent/questions` 和 `/api/files` 保持兼容；历史会话使用 `/api/sessions` 接口。实现和测试说明见 [历史会话](history-sessions.md)。
 
 ### 存储与恢复
 
@@ -276,8 +276,8 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 - 请求体不允许额外字段，客户端不能提交 `plan`、`pending_plan`、`confirmed` 等；计划、累计选择和选项均由服务端从 SQLite 读取。
 - 成功响应与 Agent 接口一致，并额外包含 `message_id`。澄清响应包含 `clarification_id` 和 `expires_at`。业务错误以 HTTP 200 返回 `{"status":"error","code":"...","message":"..."}`，非 2xx 错误使用统一错误 JSON。
 - 服务重启后可继续同一会话的新问题，也可继续未过期的待确认澄清（计划和累计选择已持久化）。
-- 当前问题接口仍是单表 Agent 分析：单文件会话行为不变；双文件会话会先检查两份 CSV 都完整可用，然后只使用第一份/主文件生成计划并执行，不实现跨表关联或比较。
-- 双文件会话中，问题明确指向两份 CSV（例如“比较两份表/两个文件/两份 CSV”、同时提到两份文件名或第一/第二份）或明确要求双表关联、合并时，服务端在调用计划器前返回 HTTP 200 业务错误 `{"status":"error","code":"OUT_OF_SCOPE","message":"..."}`，不生成计划、不执行查询、不返回主文件的结果行/列/SQL；该问题会以 `error` 状态写入历史。只针对第二份 CSV 的提问同样返回 `OUT_OF_SCOPE`，提示当前问题接口只分析第一份主文件。
+- 普通单表 Agent 问题使用主文件；明确的双表比较先询问记录数或同名数值列合计，再分别计算两份 CSV。
+- 双表比较的澄清选项及文件标识保存在服务端；确认后校验关联与文件内容，再执行两次独立受控只读查询。合并、关联和仅针对第二份文件的请求仍不支持。
 - 仅比较主文件内部不同类别、状态或时间范围（如“比较已完成和已取消订单的订单金额”）的普通单表问题仍正常执行；边界判断不会因为问题里出现“比较”二字就一律拒绝。
 - 若任一文件缺失：继续提问返回 404 `INVALID_ARGUMENT`，消息中明确提示具体是第几份 CSV 及文件名；若文件内容变化或损坏：返回 409 `INVALID_ARGUMENT`。双文件会话可先移除缺失/损坏的第二份文件，再按单文件继续分析；第一份主文件缺失时需删除会话后重建。失败的提问会作为 `error` 状态保留在历史中，`GET` 详情仍能查看之前的结果。
 - 本次不实现把缺失文件重新关联到新上传文件；第一份文件需创建新会话，第二份文件需先移除原关联再上传并关联。单用户无鉴权，不做跨用户隔离。
@@ -293,8 +293,8 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 - `/api/files`、`/api/questions`、`/api/agent/questions` 的请求和响应保持原样；旧的 Agent 提问仍使用单进程内存澄清状态，不自动写入历史会话。
 - 历史会话使用同一套计划器、澄清校验和工具执行器；最终结果仍经过相同只读策略与资源限制。
 - 历史会话响应保留旧前端使用的 `file`（主文件）和原字段，新增 `files`、`files_available`、`files_message`、`position`/`role` 等字段；现有单文件模板和已接入的网页历史功能无需改动即可继续使用。
-- 当前双文件管理仅提供后端接口；网页的两份文件展示、关联/移除和双表比较尚未接入。
-- 后续双表比较应使用 `files` 中最多两份文件，分别加载/汇总后比较，不自动 JOIN/合并；当前 `/questions` 仍只分析主文件。
+- 网页支持关联第二份文件及有限比较；暂不支持网页移除第二份文件、字段映射和分组比较。
+- 两表分别汇总，不自动 JOIN；用户须确认字段含义、单位和记录范围一致。
 - 历史会话结果按 Agent 执行器上限保存；当前详情返回全部消息，不做分页。
 
 ## 模块当前 Python 接口
