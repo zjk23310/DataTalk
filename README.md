@@ -4,7 +4,7 @@
 
 ## 项目状态
 
-项目处于原型阶段：已实现 CSV 上传、字段识别、有限范围的口径澄清、SQL 生成、受控 DuckDB 查询、Agent 工具分析，以及单用户历史会话（SQLite 索引 + 持久化 CSV）的后端最小版。网页端历史会话联调尚未合入本分支；多表比较、预测、Android 和部署尚未实现。
+项目处于原型阶段：已实现 CSV 上传、字段识别、有限范围的口径澄清、SQL 生成、受控 DuckDB 查询、Agent 工具分析、网页端历史会话，以及每个会话最多两份 CSV 的后端关联与持久化管理。已支持两表记录数和同名数值列合计的有限比较；预测、Android 和部署尚未实现。
 
 ## 原型目标
 
@@ -68,15 +68,16 @@ python -m datatalk '哪个商品销量最高？'
 
 HTTP 联调方式：安装 `requirements.txt` 后运行 `.venv\Scripts\python.exe -m uvicorn datatalk.app:app --host 127.0.0.1 --port 8000 --workers 1`，通过 `/docs` 上传文件，再调用 `/api/questions`。Agent 计划、连续澄清和执行流程通过 `POST /api/agent/questions` 提供，旧的 `/api/questions` 保持不变。具体请求、澄清选项和错误见 [接口草案](docs/api-draft.md)。旧的 `/api/questions` 与 `/api/agent/questions` 仍使用单进程内存状态，服务重启后需重新上传；历史会话接口 `/api/sessions` 会把原始 CSV 和会话持久化，重启后可继续，见 [历史会话](docs/history-sessions.md)。生成的 SQL 经有限口径检查及 B 的安全检查后才会执行，仍须评估结果正确性；SQL 执行失败后的自动修复属于后续工作。真实模型复测见 [澄清口径复测](docs/clarification-retest.md)。
 
-## 历史会话（后端最小版）
+## 历史会话（最多两份 CSV，后端管理）
 
-本分支提供单用户历史会话后端，未接入网页端：
+每个会话最多关联两份 CSV，网页可添加第二份文件并请求有限的双表比较：
 
-- `POST /api/sessions` 从已上传的 `file_id` 创建会话；`GET /api/sessions` 查看列表；`GET /api/sessions/{session_id}` 打开并回看问题、确认口径、结果和 SQL。
-- `POST /api/sessions/{session_id}/questions` 在会话中首次提问或继续澄清；`DELETE /api/sessions/{session_id}` 删除会话。
+- `POST /api/sessions` 从已上传的 `file_id` 创建会话；`GET /api/sessions` 查看列表；`GET /api/sessions/{session_id}` 打开并回看问题、确认口径、结果和 SQL。响应保留 `file` 主文件兼容字段，并新增 `files`（1 至 2 份）、`files_available`、`files_message`。
+- `POST /api/sessions/{session_id}/files` 关联第二份 CSV；`DELETE /api/sessions/{session_id}/files/{file_id}` 移除第二份 CSV。第一份主文件不能单独移除；第二份缺失时可移除后回到单文件分析。
+- `POST /api/sessions/{session_id}/questions` 支持明确的双表比较：确认记录数或同名数值列合计后分别计算两份文件；普通单表问题仍使用主文件。跨表关联和仅针对第二份文件的提问暂不支持。
 - 原始 CSV 默认保存在 `uploads/files/<file_id>.csv`，SQLite 默认保存在 `uploads/history.sqlite3`；可用环境变量 `DATATALK_DATA_DIR` 修改目录。两个位置都已忽略提交。
-- 服务重启后，历史列表和详情可读；继续提问会从磁盘重新载入 CSV。文件缺失时详情仍可打开并提示重新上传；内容变化会通过 SHA-256 校验发现。待确认澄清状态也会保存，重启后可在 15 分钟内继续。
-- 请求和响应示例、存储结构与测试范围见 [历史会话](docs/history-sessions.md) 和 [接口草案](docs/api-draft.md)。当前分支未修改前端页面。
+- 服务重启后，历史列表、详情和两份文件关联都可恢复；继续提问会从磁盘重新载入主文件。任一文件缺失时详情仍可打开并用 `files_message` 提示；内容变化通过 SHA-256 发现。待确认澄清状态也会保存，重启后可在 15 分钟内继续。
+- 请求和响应示例、存储结构、旧数据库迁移、测试范围和后续双表比较接入建议见 [历史会话](docs/history-sessions.md) 和 [接口草案](docs/api-draft.md)。网页可添加第二份文件，移除第二份文件暂需调用接口。
 
 电脑端运行与测试：在 `frontend` 目录执行 `npm install`、`npm test`、`npm run build`，再启动上面的 FastAPI 服务并打开 `http://127.0.0.1:8000/`。对话页默认使用 Agent 工具分析，可切换到经典 SQL 问答；演示模式可载入销售样例和时间样例。详见 [前端实现与联调说明](docs/C-frontend.md)。
 
@@ -86,7 +87,7 @@ HTTP 联调方式：安装 `requirements.txt` 后运行 `.venv\Scripts\python.ex
 .venv\Scripts\python.exe -m pytest -q tests
 ```
 
-测试使用临时 `DATATALK_DATA_DIR`，覆盖历史会话重启恢复、连续澄清恢复、文件缺失和内容变化等场景，不会在仓库中生成 SQLite 数据库或上传文件。
+测试使用临时 `DATATALK_DATA_DIR`，覆盖历史会话重启恢复、连续澄清恢复、两份 CSV 关联/移除与重启恢复、任一文件缺失/内容变化、旧单文件数据库迁移、双表比较确认和分别计算且不调用模型、普通单表提问与主文件内部比较仍成功等场景，不会在仓库中生成 SQLite 数据库或上传文件。
 
 技术方向暂定为 FastAPI、DuckDB 和 ECharts；对话流程可使用 LangGraph 或简单 Python 状态流程，最终选择以 PoC 和团队决策为准。
 

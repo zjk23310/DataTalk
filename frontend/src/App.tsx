@@ -8,7 +8,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { postQuestion, uploadCsvFile } from './api/client';
-import { askHistory, createHistory, getHistory, listHistory, type HistorySummary } from './api/history';
+import { askHistory, attachHistoryFile, createHistory, getHistory, listHistory, type HistorySummary } from './api/history';
 import { historyToChat } from './utils/history';
 import { HistoryView } from './components/HistoryView';
 import { ChatView } from './components/ChatView';
@@ -57,6 +57,8 @@ export function App() {
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [fileUnavailable, setFileUnavailable] = useState<string | null>(null);
   const [restored, setRestored] = useState(false);
+  const [secondFile, setSecondFile] = useState<string | null>(null);
+  const [attachError, setAttachError] = useState<string | null>(null);
 
   const refreshHistory = async () => {
     setHistoryLoading(true);
@@ -72,7 +74,10 @@ export function App() {
     if (result.ok) {
       const session = result.data;
       setCurrentFile(session.file);
-      setFileUnavailable(session.file.available ? null : session.file.message);
+      const unavailable = session.files?.find((f) => !f.available);
+      setFileUnavailable(unavailable ? unavailable.message : session.file.available ? null : session.file.message);
+      setSecondFile(session.files?.[1]?.filename ?? null);
+      setAttachError(null);
       setChatItems(historyToChat(session));
       setAgentSessionId(session.session_id);
       setQuestionMode('agent');
@@ -105,7 +110,31 @@ export function App() {
     setAgentSessionId(null);
     setFileUnavailable(null);
     setRestored(false);
+    setSecondFile(null);
+    setAttachError(null);
   }, []);
+
+  const handleAttachFile = async (file: File) => {
+    if (!currentFile || busy || secondFile) return;
+    setBusy(true);
+    setAttachError(null);
+    try {
+      let id = agentSessionId;
+      if (!id) {
+        const created = await createHistory(currentFile.file_id);
+        if (!created.ok) { setAttachError(created.error.message); return; }
+        id = created.data.session_id;
+        setAgentSessionId(id);
+        setQuestionMode('agent');
+      }
+      const uploaded = await uploadCsvFile(file);
+      if (!uploaded.ok) { setAttachError(uploaded.error.message); return; }
+      const attached = await attachHistoryFile(id, uploaded.data.file_id);
+      if (!attached.ok) { setAttachError(attached.error.message); return; }
+      setSecondFile(attached.data.files?.[1]?.filename ?? uploaded.data.filename);
+      setRestored(true);
+    } finally { setBusy(false); }
+  };
 
   const handleUploadFile = async (file: File) => {
     setUploading(true);
@@ -469,6 +498,9 @@ export function App() {
               questionMode={questionMode}
               fileUnavailable={fileUnavailable}
               classicUnavailable={restored || Boolean(agentSessionId)}
+              secondFile={secondFile}
+              attachError={attachError}
+              onAttachFile={handleAttachFile}
               onModeChange={setQuestionMode}
               onSendQuestion={(q) => void handleSendQuestion(q)}
               onConfirmClarification={(itemId, cId, key, label) =>
@@ -479,6 +511,7 @@ export function App() {
                 setChatItems([]);
                 setSqlDrawer(null);
                 setAgentSessionId(null);
+                setSecondFile(null);
               }}
               onOpenSql={setSqlDrawer}
               onNavigate={(tab) => { if (!busy) setActiveTab(tab); }}

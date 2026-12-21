@@ -1,8 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { askHistory, createHistory, getHistory, listHistory } from './history';
+import { askHistory, attachHistoryFile, createHistory, getHistory, listHistory } from './history';
 
 afterEach(() => vi.unstubAllGlobals());
 describe('history API', () => {
+  it('associates a second CSV with the existing session', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ session_id: 's1', files: [{ filename: 'a.csv' }, { filename: 'b.csv' }] })));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await attachHistoryFile('s1', 'f2');
+    expect(result.ok && result.data.files?.[1].filename).toBe('b.csv');
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/sessions/s1/files');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ file_id: 'f2' });
+  });
   it('creates a session and sends clarification choices without a client-side plan', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ session_id: 'session-1' })))

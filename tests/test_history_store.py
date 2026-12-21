@@ -1,4 +1,5 @@
 from pathlib import Path
+import sqlite3
 
 import pytest
 
@@ -8,6 +9,7 @@ from datatalk.ingestion import parse_csv
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = (ROOT / "data/sample_sales.csv").read_bytes()
+TIME = (ROOT / "data/sample_time.csv").read_bytes()
 
 
 def _store_with_session(tmp_path):
@@ -106,3 +108,104 @@ def test_delete_session_keeps_shared_csv_until_last_session(tmp_path):
     assert not path.exists()
     assert store.list_sessions() == []
     assert store.get_file("file-1") is None
+
+
+def test_legacy_session_without_session_files_row_is_migrated(tmp_path):
+    store, session_id = _store_with_session(tmp_path)
+    with sqlite3.connect(tmp_path / "history.sqlite3") as connection:
+        connection.execute("DROP TABLE session_files")
+
+    reopened = HistoryStore(tmp_path)
+    detail = reopened.get_session(session_id)
+    assert len(detail["files"]) == 1
+    assert detail["files"][0]["file_id"] == "file-1"
+    assert detail["files"][0]["position"] == 0
+    assert detail["files"][0]["role"] == "primary"
+    assert detail["file"]["file_id"] == "file-1"
+    assert detail["files_available"] is True
+    listing = reopened.list_sessions()
+    assert listing[0]["files"][0]["file_id"] == "file-1"
+    with sqlite3.connect(tmp_path / "history.sqlite3") as connection:
+        count = connection.execute("SELECT COUNT(*) FROM session_files").fetchone()[0]
+    assert count == 1
+
+
+def test_store_supports_two_files_and_detach_second(tmp_path):
+    store, session_id = _store_with_session(tmp_path)
+    time_data = parse_csv("sample_time.csv", TIME)
+    store.save_upload("file-2", time_data.metadata("file-2"), TIME)
+
+    attached = store.attach_file(session_id, "file-2")
+    assert [item["file_id"] for item in attached["files"]] == ["file-1", "file-2"]
+    assert [item["position"] for item in attached["files"]] == [0, 1]
+    assert [item["role"] for item in attached["files"]] == ["primary", "secondary"]
+    assert attached["files_available"] is True
+
+    reopened = HistoryStore(tmp_path)
+    detail = reopened.get_session(session_id)
+    assert [item["file_id"] for item in detail["files"]] == ["file-1", "file-2"]
+    assert (tmp_path / "files" / "file-1.csv").exists()
+    assert (tmp_path / "files" / "file-2.csv").exists()
+
+    detached = reopened.detach_file(session_id, "file-2")
+    assert [item["file_id"] for item in detached["files"]] == ["file-1"]
+    assert detached["removed_file_id"] == "file-2"
+    assert detached["file_deleted"] is True
+    assert not (tmp_path / "files" / "file-2.csv").exists()
+    assert reopened.get_file("file-2") is None
+
+
+def test_attach_limits_and_primary_protection(tmp_path):
+    store, session_id = _store_with_session(tmp_path)
+    time_data = parse_csv("sample_time.csv", TIME)
+    store.save_upload("file-2", time_data.metadata("file-2"), TIME)
+    sales_data = parse_csv("sample_sales.csv", SAMPLE)
+    store.save_upload("file-3", sales_data.metadata("file-3"), SAMPLE)
+    store.attach_file(session_id, "file-2")
+
+    with pytest.raises(DataError) as err:
+        store.attach_file(session_id, "file-3")
+    assert err.value.http_status == 409
+    assert "最多" in err.value.message
+
+    with pytest.raises(DataError) as err:
+        store.attach_file(session_id, "file-2")
+    assert err.value.http_status == 409
+    assert "已关联" in err.value.message
+
+    with pytest.raises(DataError) as err:
+        store.attach_file("missing-session", "file-3")
+    assert err.value.http_status == 404
+
+    with pytest.raises(DataError) as err:
+        store.detach_file(session_id, "file-1")
+    assert err.value.http_status == 409
+    assert "第一份 CSV" in err.value.message
+
+    with pytest.raises(DataError) as err:
+        store.detach_file(session_id, "missing-file")
+    assert err.value.http_status == 404
+
+
+def test_delete_two_file_session_keeps_shared_second_file(tmp_path):
+    store = HistoryStore(tmp_path)
+    sales = parse_csv("sample_sales.csv", SAMPLE)
+    time_data = parse_csv("sample_time.csv", TIME)
+    store.save_upload("file-1", sales.metadata("file-1"), SAMPLE)
+    store.save_upload("file-2", time_data.metadata("file-2"), TIME)
+    first = store.create_session("file-1", "A")
+    store.attach_file(first["session_id"], "file-2")
+    second = store.create_session("file-2", "B")
+
+    removed = store.delete_session(first["session_id"])
+    assert removed["file_id"] == "file-1"
+    assert removed["file_deleted"] is True
+    assert removed["file_ids"] == ["file-1", "file-2"]
+    assert removed["files_deleted"] == ["file-1"]
+    assert not (tmp_path / "files" / "file-1.csv").exists()
+    assert (tmp_path / "files" / "file-2.csv").exists()
+    assert store.get_session(second["session_id"])["files"][0]["file_id"] == "file-2"
+
+    removed = store.delete_session(second["session_id"])
+    assert removed["file_deleted"] is True
+    assert not (tmp_path / "files" / "file-2.csv").exists()
