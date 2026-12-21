@@ -65,7 +65,7 @@ python -m datatalk '哪个商品销量最高？'
 
 命令行使用固定样例结构；HTTP 接口使用上传文件解析得到的结构，表名为 `sales`。模型请求只发送问题、表名、字段名及类型和已确认口径，**不发送 CSV 数据行**。问题和字段名本身也可能含敏感信息。
 
-HTTP 联调方式：安装 `requirements.txt` 后运行 `.venv\Scripts\python.exe -m uvicorn datatalk.app:app --host 127.0.0.1 --port 8000 --workers 1`，通过 `/docs` 上传文件，再调用 `/api/questions`。具体请求、澄清选项和错误见 [接口草案](docs/api-draft.md)。单进程存储上传和澄清状态，服务重启后需重新上传。生成的 SQL 经有限口径检查及 B 的安全检查后才会执行，仍须评估结果正确性；SQL 执行失败后的自动修复属于后续工作。真实模型复测见 [澄清口径复测](docs/clarification-retest.md)。
+HTTP 联调方式：安装 `requirements.txt` 后运行 `.venv\Scripts\python.exe -m uvicorn datatalk.app:app --host 127.0.0.1 --port 8000 --workers 1`，通过 `/docs` 上传文件，再调用 `/api/questions`。Agent 计划、连续澄清和执行流程通过 `POST /api/agent/questions` 提供，旧的 `/api/questions` 保持不变。具体请求、澄清选项和错误见 [接口草案](docs/api-draft.md)。单进程存储上传和澄清状态，服务重启后需重新上传。生成的 SQL 经有限口径检查及 B 的安全检查后才会执行，仍须评估结果正确性；SQL 执行失败后的自动修复属于后续工作。真实模型复测见 [澄清口径复测](docs/clarification-retest.md)。
 
 离线验证（使用本地模拟模型响应，不验证真实模型效果）：
 

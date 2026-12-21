@@ -2,7 +2,7 @@
 
 ## 当前进度
 
-`datatalk.agent_planner.plan_analysis` 根据问题和 `TableSchema` 让模型提出最多五步有序计划，并校验工具、字段、步骤顺序与参数；需要时返回澄清。规划器只输出计划、不读取 CSV；执行由 `datatalk.agent_executor.execute_plan` 实现最小版本，已支持单表 `filter`、`calculate_duration`（时间差）、`aggregate`、`sort` 和 `limit`，详见 [执行器接口](agent-executor.md)。**两者均未接入 `/api/questions`，也没有实现多表比较或预测，旧销售查询流程不受影响。**
+`datatalk.agent_planner.plan_analysis` 根据问题和 `TableSchema` 让模型提出最多五步有序计划，并校验工具、字段、步骤顺序与参数；需要时返回澄清。规划器只输出计划、不读取 CSV；执行由 `datatalk.agent_executor.execute_plan` 实现最小版本，已支持单表 `filter`、`calculate_duration`（时间差）、`aggregate`、`sort` 和 `limit`，详见 [执行器接口](agent-executor.md)。**两者已由 `datatalk.agent_api` 通过 `POST /api/agent/questions` 串联接入（见 [接口草案](api-draft.md)）；旧 `/api/questions` 保持不变，也未实现多表比较或预测。**
 
 仅发送用户问题、表名和字段名/类型，不发送 CSV 行或查询结果；问题和字段名本身也可能敏感。模型结果是建议，即使计划通过校验也不能证明数据含义或最终结果正确。
 
@@ -43,7 +43,7 @@
 
 **B：授权与执行。**提供已授权数据集及准确 schema；接收绑定用户、文件版本、问题与澄清状态的计划，在执行前独立重新验证白名单、参数、字段与权限；使用受控入口计算，限制时间、内存、结果大小并返回稳定错误。SQL 必须经过现有只读安全校验，不能直接拼接模型文本，也不能把客户端计划当作授权。
 
-调用形式已按最小版本落地为 `datatalk.agent_executor.execute_plan(file_id, plan)`，目前支持当前单个 CSV 的 `filter`、`calculate_duration`、`aggregate`、`sort`、`limit`，不含多表、预测或 HTTP 接口，详见 [执行器接口](agent-executor.md)。成功返回 `status`、`columns`、`rows`、`source`、`sql` 和 `message`；失败时抛出带受控错误码和中文说明的 `DataError`。数值类型、单位、空值、排序、溢出和脱敏规则仍需在后续扩展前共同冻结。
+调用形式已按最小版本落地为 `datatalk.agent_executor.execute_plan(file_id, plan)`，目前支持当前单个 CSV 的 `filter`、`calculate_duration`、`aggregate`、`sort`、`limit`。执行器本身不处理 HTTP，由 `datatalk.agent_api` 通过 `POST /api/agent/questions` 对外提供最小流程（见 [接口草案](api-draft.md)），不含多表或预测，详见 [执行器接口](agent-executor.md)。成功返回 `status`、`columns`、`rows`、`source`、`sql` 和 `message`；失败时抛出带受控错误码和中文说明的 `DataError`。数值类型、单位、空值、排序、溢出和脱敏规则仍需在后续扩展前共同冻结。
 
 对起止时间，当前执行器已实现确认时区、跨天拆分、重叠合并、单位换算，以及带时区偏移文本、非法时间、空值和结束早于开始的识别、跳过与报告，具体规则见 [执行器接口](agent-executor.md)。`union` 按最终聚合分组维度合并重叠区间，不同分组之间不合并。已有时长列的记录粒度、重复和重叠仍需确认，不能直接称为不重复的总活跃时间。
 
@@ -51,7 +51,7 @@
 
 使用已有时长列时，基于字段/问题的有限提示和 `measure_kind` 请求单位，不能保证覆盖所有表达。起止时间按顺序确认 `timezone`、`cross_day`、`overlap` 和 `unit`；时区当前仅 UTC 与 Asia/Shanghai。
 
-澄清时返回的 `pending_plan` 是内部状态，服务端应绑定同一用户、文件版本、原问题与会话并设置过期，**不能相信客户端提交的计划或确认状态**。再次调用 `plan_analysis` 时传入服务端保存的 `pending_plan` 和用户实际选择的 `confirmed`；每次重新检查计划。状态存储、身份绑定和 HTTP 接口尚未实现。
+澄清时返回的 `pending_plan` 是内部状态，服务端应绑定同一用户、文件版本、原问题与会话并设置过期，**不能相信客户端提交的计划或确认状态**。再次调用 `plan_analysis` 时传入服务端保存的 `pending_plan` 和用户实际选择的 `confirmed`；每次重新检查计划。当前最小 HTTP 接口 `POST /api/agent/questions` 在单进程内存中保存这些状态，令牌 15 分钟过期；尚未实现持久化、多用户身份隔离和跨进程状态。
 
 ## 本地调用
 

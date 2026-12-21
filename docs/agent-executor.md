@@ -7,7 +7,7 @@
 - `filter`、`aggregate`、`sort`、`limit` 组合；
 - `calculate_duration`，用于“计算时间差 → 分组汇总 → 排序”的单表流程。
 
-`calculate_duration` 使用用户确认的 `timezone`、`cross_day`、`overlap` 和 `unit`；缺少或无效确认时在执行查询前拒绝。**仍未实现多表、预测、HTTP 接口和任意代码执行，也未接入 `/api/questions`；现有销售问答流程不变。**
+`calculate_duration` 使用用户确认的 `timezone`、`cross_day`、`overlap` 和 `unit`；缺少或无效确认时在执行查询前拒绝。**执行器本身不处理 HTTP；最小后端流程由 `datatalk.agent_api` 通过 `POST /api/agent/questions` 调用执行器（见 [接口草案](api-draft.md)），旧 `/api/questions` 不变。仍未实现多表、预测和任意代码执行。**
 
 ## 调用方式
 
@@ -149,7 +149,8 @@ result = execute_plan(file_id, plan)
 
 ## 暂不支持与已知限制
 
-- 多表、预测、HTTP 接口和任意代码执行；
+- 多表比较、预测和任意代码执行；
+- 前端、SQLite 历史记录和持久化会话（当前最小后端只在单进程内存中保存澄清状态）；
 - `UTC`、`Asia/Shanghai` 之外的时区，夏令时，以及按偏移换算时区；带偏移文本会被识别并跳过，而不是换算；
 - 按计算出的 `duration_seconds` 分组；
 - 已有时长列的确认单位换算（当前只对 `calculate_duration` 产生的 `duration_seconds` 做单位换算）；
