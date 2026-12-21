@@ -5,12 +5,14 @@ import {
   FlaskConical,
   MessageSquare,
   ShieldCheck,
+  TrendingUp,
   Upload,
 } from 'lucide-react';
 import { postQuestion, uploadCsvFile } from './api/client';
 import { askHistory, attachHistoryFile, createHistory, getHistory, listHistory, type HistorySummary } from './api/history';
 import { historyToChat } from './utils/history';
 import { HistoryView } from './components/HistoryView';
+import { ForecastView } from './components/ForecastView';
 import { ChatView } from './components/ChatView';
 import { OverviewView } from './components/OverviewView';
 import { SqlDrawer } from './components/SqlDrawer';
@@ -459,6 +461,7 @@ export function App() {
                 </button>
               </li>
               <li><button type="button" disabled={busy || uploading || historyLoading} className={activeTab === 'history' ? 'nav-item nav-item-active' : 'nav-item'} onClick={() => { setActiveTab('history'); void refreshHistory(); }}><MessageSquare size={17} /><span>历史会话</span></button></li>
+              <li><button type="button" disabled={busy || uploading || historyLoading} className={activeTab === 'forecast' ? 'nav-item nav-item-active' : 'nav-item'} onClick={() => setActiveTab('forecast')}><TrendingUp size={17} /><span>月度预测</span></button></li>
             </ul>
           </nav>
 
@@ -472,6 +475,7 @@ export function App() {
         </aside>
 
         <main className="app-main">
+          {activeTab === 'forecast' && <ForecastView key={currentFile?.file_id ?? 'none'} currentFile={currentFile} requiresUpload={restored || Boolean(secondFile) || Boolean(fileUnavailable)} onUpload={() => setActiveTab('upload')} />}
           {activeTab === 'history' && <HistoryView sessions={historySessions} loading={historyLoading} error={historyError} onRefresh={() => void refreshHistory()} onOpen={(id) => void openHistory(id)} />}
           {activeTab === 'upload' && (
             <UploadView

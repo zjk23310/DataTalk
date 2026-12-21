@@ -119,6 +119,68 @@ interface JsonPostFailure {
   error: ApiErrorResponse;
 }
 
+export interface ForecastRequest {
+  file_id: string;
+  date_field: string;
+  value_field: string;
+  aggregation: 'sum' | 'avg';
+  periods: number;
+  method: 'auto' | 'naive' | 'moving_average';
+  confirmed: { complete_months: true; consistent_units: true; all_rows: true };
+}
+
+export interface ForecastResult {
+  status: 'success';
+  source: string;
+  date_field: string;
+  value_field: string;
+  aggregation: 'sum' | 'avg';
+  scope: 'all_rows';
+  sql: string;
+  monthly_series: Array<{ month: string; value: number | string; row_count: number }>;
+  forecast: {
+    selected_method: 'naive' | 'moving_average';
+    requested_method: 'auto' | 'naive' | 'moving_average';
+    holdout_count: number;
+    history_count: number;
+    window: number;
+    forecast: Array<{ month: string; value: number }>;
+    backtest: Record<'naive' | 'moving_average', { mae: number; rmse: number; points: Array<{ month: string; actual: number; predicted: number; error: number }> }>;
+  };
+}
+
+function finite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isForecastResult(value: Record<string, unknown>): value is Record<string, unknown> & ForecastResult {
+  if (value.status !== 'success' || typeof value.source !== 'string' || typeof value.date_field !== 'string' ||
+      typeof value.value_field !== 'string' || !['sum', 'avg'].includes(String(value.aggregation)) ||
+      value.scope !== 'all_rows' || typeof value.sql !== 'string' || !Array.isArray(value.monthly_series) ||
+      value.monthly_series.length < 8 || !value.monthly_series.every((p: unknown) => isObject(p) &&
+        typeof p.month === 'string' && (finite(p.value) || (typeof p.value === 'string' && p.value.trim() !== '' && Number.isFinite(Number(p.value)))) &&
+        Number.isInteger(p.row_count) && Number(p.row_count) > 0)) return false;
+  const f = value.forecast;
+  if (!isObject(f) || !['naive', 'moving_average'].includes(String(f.selected_method)) ||
+      !['auto', 'naive', 'moving_average'].includes(String(f.requested_method)) ||
+      !Number.isInteger(f.history_count) || f.history_count !== value.monthly_series.length ||
+      !Number.isInteger(f.holdout_count) || !Number.isInteger(f.window) ||
+      !Array.isArray(f.forecast) || f.forecast.length < 1 || f.forecast.length > 6 ||
+      !f.forecast.every((p: unknown) => isObject(p) && typeof p.month === 'string' && finite(p.value)) || !isObject(f.backtest)) return false;
+  return ['naive', 'moving_average'].every((name) => {
+    const b = (f.backtest as Record<string, unknown>)[name];
+    return isObject(b) && finite(b.mae) && finite(b.rmse) && Array.isArray(b.points) &&
+      b.points.every((p: unknown) => isObject(p) && typeof p.month === 'string' && finite(p.actual) && finite(p.predicted) && finite(p.error));
+  });
+}
+
+export async function postMonthlyForecast(body: ForecastRequest, baseUrl = '', timeoutMs = DEFAULT_TIMEOUT_MS): Promise<ForecastResult | ApiErrorResponse> {
+  const response = await postJsonRequest(`${baseUrl}/api/forecasts/monthly`, body, timeoutMs,
+    '预测请求超时，请稍后重试。', '无法连接后端服务，请确认服务已启动。');
+  if (!response.ok) return response.error;
+  return isForecastResult(response.payload) ? response.payload : malformedResponse(response.httpStatus);
+}
+
 async function postJsonRequest(
   endpoint: string,
   body: object,
