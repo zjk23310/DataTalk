@@ -76,7 +76,7 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 
 ## Agent 提问（最小后端联通，已实现）
 
-`POST /api/agent/questions` 将计划器、服务端澄清状态和工具执行器串联起来，返回实际查询结果。旧的 `POST /api/questions` 保持不变。当前只支持单表 `filter`、`calculate_duration`、`aggregate`、`sort`、`limit`；该接口本身的澄清状态仍在单进程内存中。SQLite 历史会话使用下面一节新增的 `/api/sessions` 接口。电脑网页已接入历史会话接口；历史会话支持最多两份 CSV 的后端管理，网页可添加第二份文件；支持记录数及同名数值列合计的有限比较，预测尚未实现。
+`POST /api/agent/questions` 将计划器、服务端澄清状态和工具执行器串联起来，返回实际查询结果。旧的 `POST /api/questions` 保持不变。当前只支持单表 `filter`、`calculate_duration`、`aggregate`、`sort`、`limit`；该接口本身的澄清状态仍在单进程内存中。SQLite 历史会话使用下面一节新增的 `/api/sessions` 接口。电脑网页已接入历史会话接口；历史会话支持最多两份 CSV 的后端管理，网页可添加第二份文件；支持记录数及同名数值列合计的有限比较。月度预测另有[独立接口](forecast-api.md)，尚未接入 Agent。
 
 ### 首次提问
 
@@ -154,7 +154,7 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 - 本接口的澄清状态仅在当前单进程内存中保存；服务重启后失效。需要跨重启恢复时使用下一节的历史会话接口；该接口把会话、问题、澄清状态和结果保存到 SQLite，并把原始 CSV 保存到服务端持久目录。仍未实现跨设备恢复。
 - 计划校验失败（非法工具、字段、顺序等）返回 HTTP 200 和 `{"status":"error","code":"NOT_ANALYZABLE","message":"..."}`；模型拒答按业务错误返回（`POLICY_DENIED` 为 403）；模型超时为 408 `TIMEOUT`；模型不可用为 503 `DEPENDENCY_UNAVAILABLE`。
 - 文件失效返回 404；澄清失效、会话/问题不匹配或选项非法返回 400 `INVALID_ARGUMENT`；执行阶段的安全拒绝、资源超时和查询错误沿用执行器与现有 `DataError` 错误码，不返回部分结果行。
-- 电脑网页使用历史会话接口进行 Agent 分析；历史会话已支持最多两份 CSV 的后端管理，网页可添加第二份文件并进行有限比较；预测和 HTTP 之外的 Agent 能力尚未实现，旧 `/api/questions` 保留。
+- 电脑网页使用历史会话接口进行 Agent 分析；历史会话已支持最多两份 CSV 的后端管理，网页可添加第二份文件并进行有限比较；预测独立接口未接入 Agent，HTTP 之外的 Agent 能力尚未实现，旧 `/api/questions` 保留。
 
 ## 历史会话（SQLite + CSV，单用户最小后端，已实现）
 
