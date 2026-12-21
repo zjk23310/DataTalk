@@ -24,17 +24,36 @@ _lock = Lock()
 _current: _Dataset | None = None
 
 
-def upload_csv(filename: str, content: bytes) -> dict:
+def upload_csv(filename: str, content: bytes, *, persist=None) -> dict:
     """Publish only a fully validated file. A failed upload leaves the old file usable."""
     global _current
     with _lock:
         data = parse_csv(filename, content)
         file_id = uuid4().hex
         db = open_database(data)
+        if persist is not None:
+            try:
+                persist(file_id, data.metadata(file_id), content)
+            except Exception:
+                db.close()
+                raise
         if _current:
             _current.db.close()
         _current = _Dataset(file_id, data.filename, data.schema, db)
     return data.metadata(file_id)
+
+
+def activate_file(file_id: str, filename: str, content: bytes) -> None:
+    """Load a persisted CSV into the single runtime slot for a session question."""
+    global _current
+    with _lock:
+        if _current is not None and _current.file_id == file_id:
+            return
+        data = parse_csv(filename, content)
+        db = open_database(data)
+        if _current:
+            _current.db.close()
+        _current = _Dataset(file_id, data.filename, data.schema, db)
 
 
 def _get_file(file_id: str) -> _Dataset:

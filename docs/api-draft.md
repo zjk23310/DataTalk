@@ -1,6 +1,6 @@
 # 接口草案
 
-> 联调版。B 已实现上传、取表结构及受控查询；A 已实现最小提问接口和 Agent 最小后端联通。自动修复和图表仍待实现。见 [上传验证](B-upload.md) 和 [查询验证及运行说明](B-query.md)。
+> 联调版。B 已实现上传、取表结构及受控查询；A 已实现最小提问接口和 Agent 最小后端联通；单用户历史会话（SQLite 索引 + 持久化 CSV）已提供后端最小实现。自动修复和图表仍待实现。见 [上传验证](B-upload.md)、[查询验证及运行说明](B-query.md) 和 [历史会话](history-sessions.md)。
 
 ## 上传数据（B，已实现）
 
@@ -26,7 +26,7 @@
 ```
 
 - C 保存 `file_id`，按列顺序展示概览。缺列和 GBK 转码信息在 `warnings` 中，均为成功上传。无警告时返回空数组。
-- 上传只保留当前文件。新文件上传成功后旧 ID 立即失效，C 清空上一次的结果和澄清状态。上传失败仍可继续使用原文件。服务重启后需要重新上传。
+- 上传只保留当前内存查询文件。新文件上传成功后旧 ID 立即失效，C 清空上一次的结果和澄清状态。上传失败仍可继续使用原文件。当前 `/api/questions` 与 `/api/agent/questions` 使用内存状态，服务重启后仍需重新上传；原始 CSV 和元数据会同时写入历史存储，供 `/api/sessions` 重启恢复和继续分析使用。
 - 非 CSV、表头和格式错误返回 HTTP 400 + `INVALID_ARGUMENT`，列数超限返回 400 + `RESOURCE_EXCEEDED`，文件超限返回 413 + `RESOURCE_EXCEEDED`。C 对非 2xx 也应读取响应 JSON。
 
 ```json
@@ -76,7 +76,7 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 
 ## Agent 提问（最小后端联通，已实现）
 
-`POST /api/agent/questions` 将计划器、服务端澄清状态和工具执行器串联起来，返回实际查询结果。旧的 `POST /api/questions` 保持不变。当前只支持单表 `filter`、`calculate_duration`、`aggregate`、`sort`、`limit`，未实现前端、SQLite、多表比较和预测。
+`POST /api/agent/questions` 将计划器、服务端澄清状态和工具执行器串联起来，返回实际查询结果。旧的 `POST /api/questions` 保持不变。当前只支持单表 `filter`、`calculate_duration`、`aggregate`、`sort`、`limit`；该接口本身的澄清状态仍在单进程内存中。SQLite 历史会话使用下面一节新增的 `/api/sessions` 接口。本分支未接前端，也未实现多表比较和预测。
 
 ### 首次提问
 
@@ -151,14 +151,114 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 
 ### 状态、错误与范围
 
-- 澄清状态仅在当前单进程内存中保存；服务重启后失效。当前没有 SQLite 历史记录、持久化会话或跨设备恢复。
+- 本接口的澄清状态仅在当前单进程内存中保存；服务重启后失效。需要跨重启恢复时使用下一节的历史会话接口；该接口把会话、问题、澄清状态和结果保存到 SQLite，并把原始 CSV 保存到服务端持久目录。仍未实现跨设备恢复。
 - 计划校验失败（非法工具、字段、顺序等）返回 HTTP 200 和 `{"status":"error","code":"NOT_ANALYZABLE","message":"..."}`；模型拒答按业务错误返回（`POLICY_DENIED` 为 403）；模型超时为 408 `TIMEOUT`；模型不可用为 503 `DEPENDENCY_UNAVAILABLE`。
 - 文件失效返回 404；澄清失效、会话/问题不匹配或选项非法返回 400 `INVALID_ARGUMENT`；执行阶段的安全拒绝、资源超时和查询错误沿用执行器与现有 `DataError` 错误码，不返回部分结果行。
-- 暂不实现前端、SQLite、多表比较、预测和 HTTP 之外的 Agent 能力；未替换旧 `/api/questions`。
+- 本分支未接前端，不实现多表比较、预测和 HTTP 之外的 Agent 能力；未替换旧 `/api/questions`。
+
+## 历史会话（SQLite + CSV，单用户最小后端，已实现）
+
+本分支按单用户、每个会话一份 CSV 实现历史会话的后端最小版本，不包含账号系统和跨用户隔离，未接入网页端，仍按单个 uvicorn worker 运行。旧的 `/api/questions`、`/api/agent/questions` 和 `/api/files` 保持兼容；历史会话使用新增的 `/api/sessions` 接口。实现和测试说明见 [历史会话](history-sessions.md)。
+
+### 存储与恢复
+
+- 默认数据目录为项目根目录下的 `uploads/`，可用环境变量 `DATATALK_DATA_DIR` 覆盖。目录及 SQLite 文件已加入 `.gitignore`，不要提交真实用户 CSV、上传文件或数据库。
+- 原始 CSV 保存为 `uploads/files/<file_id>.csv`，SQLite 数据库为 `uploads/history.sqlite3`，原始 CSV 不存入 SQLite。
+- SQLite 保存 `files`（文件名、SHA-256、大小、行数、列和警告）、`sessions`（会话标题、文件关联、创建/更新时间）和 `messages`（问题、状态、待确认状态、累计确认、计划、最终结果、错误）。`messages` 中保存澄清令牌、待校验计划、选项和过期时间，因此服务重启后仍可继续未完成的澄清。
+- `/api/files` 上传成功时仍返回原响应；同时把原始 CSV 和文件元数据写入历史存储。上传失败或持久化失败不会替换当前内存文件。
+- 服务重启后，会话列表、详情和历史结果从 SQLite 读取；继续提问时根据会话关联的 `file_id` 从磁盘重新载入原始 CSV。若 CSV 缺失、大小变化或 SHA-256 不一致，不会用同名文件顶替。
+
+### 接口
+
+#### 1. 创建会话
+
+`POST /api/sessions`
+
+```json
+{"file_id":"...","title":"可选标题"}
+```
+
+`file_id` 来自 `/api/files`。成功返回会话详情（初始 `messages` 为空），包含 `session_id`、标题、文件和消息。未提供标题时使用文件名。文件不存在或已缺失时返回 404 `INVALID_ARGUMENT`。
+
+#### 2. 列出会话
+
+`GET /api/sessions`
+
+```json
+{
+  "sessions": [
+    {
+      "session_id": "...",
+      "title": "sample_sales.csv",
+      "file": {
+        "file_id": "...",
+        "filename": "sample_sales.csv",
+        "row_count": 12,
+        "columns": [{"name": "订单编号", "type": "string"}],
+        "warnings": [],
+        "size_bytes": 1234,
+        "created_at": "...",
+        "available": true,
+        "message": ""
+      },
+      "created_at": "...",
+      "updated_at": "...",
+      "message_count": 1,
+      "last_question": "已完成订单的订单金额合计是多少？"
+    }
+  ]
+}
+```
+
+按 `updated_at` 倒序。`file.available=false` 时 `file.message` 给出缺失或不可用提示，历史内容仍可查看。列表检查文件存在性和大小；打开会话和继续提问时另外校验 SHA-256。
+
+#### 3. 打开会话
+
+`GET /api/sessions/{session_id}`
+
+返回会话、文件和消息列表。每个消息包含 `message_id`、原问题、`status`（`pending` / `clarification_required` / `success` / `error`）、`clarification`、累计已确认项 `confirmed`、`result` 或 `error`。重新打开会话可回看问题、确认口径、结果列/行、SQL 和来源。
+
+- 文件缺失或损坏时仍返回 HTTP 200，`file.available=false`、`file.message` 给出提示；历史结果不受影响。
+- 会话不存在返回 404 `INVALID_ARGUMENT`。
+- 待确认消息的 `clarification` 包含 `clarification_id`、`id`、`question`、`options` 和 `expires_at`，可用于恢复或继续该澄清。
+
+#### 4. 在会话中提问
+
+`POST /api/sessions/{session_id}/questions`
+
+首次：
+
+```json
+{"question":"各应用的使用时长是多少？"}
+```
+
+继续澄清：
+
+```json
+{"clarification_id":"...","choice":"Asia/Shanghai"}
+```
+
+- 请求体不允许额外字段，客户端不能提交 `plan`、`pending_plan`、`confirmed` 等；计划、累计选择和选项均由服务端从 SQLite 读取。
+- 成功响应与 Agent 接口一致，并额外包含 `message_id`。澄清响应包含 `clarification_id` 和 `expires_at`。业务错误以 HTTP 200 返回 `{"status":"error","code":"...","message":"..."}`，非 2xx 错误使用统一错误 JSON。
+- 服务重启后可继续同一会话的新问题，也可继续未过期的待确认澄清（计划和累计选择已持久化）。
+- 若会话关联的 CSV 缺失：继续提问返回 404 `INVALID_ARGUMENT`，消息中明确提示重新上传；若 CSV 内容变化或损坏：返回 409 `INVALID_ARGUMENT`。失败的提问会作为 `error` 状态保留在历史中，`GET` 详情仍能查看之前的结果。
+- 本次不实现把缺失文件重新关联到新上传文件；请上传 CSV 后创建新会话。单用户无鉴权，不做跨用户隔离。
+
+#### 5. 删除会话
+
+`DELETE /api/sessions/{session_id}`
+
+删除会话和消息；仅当没有其他会话引用同一 CSV 时删除原始文件及其元数据。返回 `{"status":"success","session_id":"...","file_id":"...","file_deleted":true}`。
+
+### 与旧接口的关系
+
+- `/api/files`、`/api/questions`、`/api/agent/questions` 的请求和响应保持原样；旧的 Agent 提问仍使用单进程内存澄清状态，不自动写入历史会话。
+- 历史会话使用同一套计划器、澄清校验和工具执行器；最终结果仍经过相同只读策略与资源限制。
+- 历史会话结果按 Agent 执行器上限保存；当前详情返回全部消息，不做分页。
 
 ## 模块当前 Python 接口
 
-`process_question` 是供 HTTP 路由调用的本地函数。首次调用传原问题和表结构；如果返回 `clarification_required`，调用方保存原问题、表结构与返回的 `id`，呈现 `question` 和 `options`，将所选选项键加入 `answers` 字典后再次调用。可能连续返回多次澄清。全部完成后返回 `sql_generated`、`sql`、`message`、已确认的 `clarifications` 和 `generation_attempts`；这只表示 SQL 已生成，不表示查询成功。生成或校验异常分别以 `GenerationError`、`DataError` 抛出。当前 HTTP 路由使用单进程短期状态绑定澄清与文件、原问题，尚未实现持久化或多用户会话隔离。
+`process_question` 是供 HTTP 路由调用的本地函数。首次调用传原问题和表结构；如果返回 `clarification_required`，调用方保存原问题、表结构与返回的 `id`，呈现 `question` 和 `options`，将所选选项键加入 `answers` 字典后再次调用。可能连续返回多次澄清。全部完成后返回 `sql_generated`、`sql`、`message`、已确认的 `clarifications` 和 `generation_attempts`；这只表示 SQL 已生成，不表示查询成功。生成或校验异常分别以 `GenerationError`、`DataError` 抛出。当前旧 `/api/questions` 路由使用单进程短期状态绑定澄清与文件、原问题；Agent 历史会话的持久化见上一节，仍未实现多用户隔离。
 
 ### 内部状态与 HTTP 状态的对应
 
