@@ -27,6 +27,33 @@ const RULE_HINTS: Record<string, Record<string, string>> = {
     completed: '推荐：排除已取消订单，反映真实成交业绩',
     all: '包含已完成与已取消订单，反映全量下单规模',
   },
+  input_unit: {
+    seconds: '原始数据中的数值按秒解释',
+    minutes: '原始数据中的数值按分钟解释',
+    hours: '原始数据中的数值按小时解释',
+  },
+  output_unit: {
+    seconds: '结果换算为秒展示',
+    minutes: '结果换算为分钟展示',
+    hours: '结果换算为小时展示',
+  },
+  unit: {
+    seconds: '计算结果以秒展示',
+    minutes: '计算结果以分钟展示',
+    hours: '计算结果以小时展示',
+  },
+  timezone: {
+    UTC: '起止时间按 UTC 解释，跨天按 UTC 本地日期划分',
+    'Asia/Shanghai': '起止时间按中国标准时间解释，跨天按上海本地日期划分',
+  },
+  cross_day: {
+    split: '跨午夜记录按自然日拆分到各天',
+    start_day: '整条记录全部计入开始日期',
+  },
+  overlap: {
+    separate: '每条记录分别累计',
+    union: '同一分组内重叠区间合并后只计一次',
+  },
 };
 
 export function ClarificationCard({
@@ -71,10 +98,10 @@ export function ClarificationCard({
           )}
           <span className="clarification-badge">
             {isResolved
-              ? `已确认口径 · 第 ${stepNumber} 步`
+              ? `已确认分析口径 · 第 ${stepNumber} 步`
               : expiredOrCancelled
-                ? '已取消澄清'
-                : `需要确认计算口径 · 第 ${stepNumber} 步`}
+                ? '澄清已失效或取消'
+                : `需要确认分析口径 · 第 ${stepNumber} 步`}
           </span>
         </div>
         {!isResolved && !expiredOrCancelled && (
@@ -108,7 +135,7 @@ export function ClarificationCard({
           <code className="mono key-tag">{resolvedChoiceKey}</code>
         </div>
       ) : expiredOrCancelled ? (
-        <div className="small-text">你已取消本次口径确认，可直接重新输入问题。</div>
+        <div className="small-text">本次口径确认已失效或被取消，请重新发起提问。</div>
       ) : (
         <>
           <div className="clarification-options" role="radiogroup" aria-label={prompt}>

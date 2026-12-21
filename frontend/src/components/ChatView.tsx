@@ -9,7 +9,8 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { ChatItem, FileInfo, SqlDrawerPayload } from '../types';
+import type { ChatItem, FileInfo, QuestionMode, SqlDrawerPayload } from '../types';
+import { getAgentExampleQuestions } from '../utils/agent';
 import { EXAMPLE_QUESTIONS } from '../utils/errorMeta';
 import { ClarificationCard } from './ClarificationCard';
 import { ErrorCard } from './ErrorCard';
@@ -21,6 +22,8 @@ interface ChatViewProps {
   items: ChatItem[];
   busy: boolean;
   hasPendingClarification: boolean;
+  questionMode: QuestionMode;
+  onModeChange: (mode: QuestionMode) => void;
   onSendQuestion: (question: string) => void;
   onConfirmClarification: (
     itemId: string,
@@ -33,6 +36,7 @@ interface ChatViewProps {
   onOpenSql: (payload: SqlDrawerPayload) => void;
   onNavigate: (tab: 'upload' | 'overview') => void;
   onLoadDemoSample: () => Promise<void>;
+  onLoadDemoTimeSample: () => Promise<void>;
 }
 
 const DEMO_EDGE_QUESTIONS = [
@@ -43,7 +47,17 @@ const DEMO_EDGE_QUESTIONS = [
   { label: '安全拦截态', text: 'DROP TABLE sales' },
 ];
 
-function LoadingCard({ question, startedAt, stepLabel }: { question: string; startedAt: number; stepLabel: string }) {
+function LoadingCard({
+  question,
+  startedAt,
+  stepLabel,
+  mode,
+}: {
+  question: string;
+  startedAt: number;
+  stepLabel: string;
+  mode: QuestionMode;
+}) {
   const [elapsedSec, setElapsedSec] = useState(0);
 
   useEffect(() => {
@@ -63,12 +77,14 @@ function LoadingCard({ question, startedAt, stepLabel }: { question: string; sta
         </span>
       </div>
       <p className="small-text">
-        正在处理“{question}”——检查口径规则、生成只读 SQL 并通过 DuckDB 执行校验。
+        {mode === 'agent'
+          ? `正在处理“${question}”——生成工具计划、确认必要口径，并通过受控执行器运行查询。`
+          : `正在处理“${question}”——检查口径规则、生成只读 SQL 并通过 DuckDB 执行校验。`}
       </p>
       {elapsedSec >= 10 && (
         <div className="banner banner-warning" style={{ marginTop: 10 }}>
           <Clock size={15} />
-          <span>响应时间较长，可能正在等待云端模型或口径复核重试；若超时系统将给出重试入口。</span>
+          <span>响应时间较长，可能正在等待云端模型或执行分析步骤；若超时系统将给出重试入口。</span>
         </div>
       )}
     </div>
@@ -81,6 +97,8 @@ export function ChatView({
   items,
   busy,
   hasPendingClarification,
+  questionMode,
+  onModeChange,
   onSendQuestion,
   onConfirmClarification,
   onCancelClarification,
@@ -88,6 +106,7 @@ export function ChatView({
   onOpenSql,
   onNavigate,
   onLoadDemoSample,
+  onLoadDemoTimeSample,
 }: ChatViewProps) {
   const [input, setInput] = useState('');
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -107,7 +126,7 @@ export function ChatView({
           <MessageSquare size={40} className="empty-icon" />
           <h2>请先上传 CSV 数据后再提问</h2>
           <p className="small-text">
-            对话分析基于你当前上传的单张销售数据表执行。完成上传后即可用中文提问并获得可核对的结果与
+            对话分析基于你当前上传的单张数据表执行。完成上传后即可用中文提问并获得可核对的结果与
             SQL。
           </p>
           <div className="empty-state-actions">
@@ -119,19 +138,32 @@ export function ChatView({
               <Upload size={16} /> 前往上传 CSV
             </button>
             {demoMode && (
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => void onLoadDemoSample()}
-              >
-                <Sparkles size={16} /> 一键载入测试数据集
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => void onLoadDemoSample()}
+                >
+                  <Sparkles size={16} /> 载入销售样例
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => void onLoadDemoTimeSample()}
+                >
+                  <Sparkles size={16} /> 载入时间样例
+                </button>
+              </>
             )}
           </div>
         </div>
       </div>
     );
   }
+
+  const examples =
+    questionMode === 'agent' ? getAgentExampleQuestions(currentFile.columns) : EXAMPLE_QUESTIONS;
+  const modeLocked = busy || hasPendingClarification;
 
   const handleSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -168,15 +200,49 @@ export function ChatView({
         </div>
 
         <div className="chat-topbar-actions">
-          {demoMode && (
+          <div className="segmented-control mode-switch" role="tablist" aria-label="分析模式">
             <button
               type="button"
-              className="btn btn-outline-blue btn-sm"
-              disabled={busy}
-              onClick={() => void onLoadDemoSample()}
+              role="tab"
+              aria-selected={questionMode === 'agent'}
+              className={questionMode === 'agent' ? 'seg-btn seg-btn-active' : 'seg-btn'}
+              disabled={modeLocked}
+              title="Agent 工具分析：计划器、连续澄清和受控工具执行"
+              onClick={() => onModeChange('agent')}
             >
-              <Sparkles size={14} /> 载入测试数据集
+              Agent 工具分析
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={questionMode === 'classic'}
+              className={questionMode === 'classic' ? 'seg-btn seg-btn-active' : 'seg-btn'}
+              disabled={modeLocked}
+              title="经典 SQL 问答：沿用原 /api/questions 流程"
+              onClick={() => onModeChange('classic')}
+            >
+              经典 SQL 问答
+            </button>
+          </div>
+          {demoMode && (
+            <>
+              <button
+                type="button"
+                className="btn btn-outline-blue btn-sm"
+                disabled={busy}
+                onClick={() => void onLoadDemoSample()}
+              >
+                <Sparkles size={14} /> 载入销售样例
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline-blue btn-sm"
+                disabled={busy}
+                onClick={() => void onLoadDemoTimeSample()}
+              >
+                <Sparkles size={14} /> 载入时间样例
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -203,13 +269,15 @@ export function ChatView({
           <div className="chat-welcome">
             <h2>用中文向 {currentFile.filename} 提问</h2>
             <p className="small-text">
-              支持汇总、筛选、分组、排序与月度趋势；遇“销量”或订单范围不明确时，系统会先弹出候选口径请你确认。
+              {questionMode === 'agent'
+                ? '支持单表筛选、汇总、排序、数量限制和时间差分析；系统会先生成工具计划，缺少计算口径时先请你确认，再执行并返回结果与 SQL。'
+                : '支持汇总、筛选、分组、排序与月度趋势；遇“销量”或订单范围不明确时，系统会先弹出候选口径请你确认。'}
             </p>
 
             <div className="starter-section">
               <div className="section-label">推荐演示问题（点击直接提问）</div>
               <div className="starter-grid">
-                {EXAMPLE_QUESTIONS.map((q) => (
+                {examples.map((q) => (
                   <button
                     key={q}
                     type="button"
@@ -223,7 +291,7 @@ export function ChatView({
               </div>
             </div>
 
-            {demoMode && (
+            {demoMode && questionMode === 'classic' && (
               <div className="starter-section" style={{ marginTop: 22 }}>
                 <div className="section-label">异常态与边界演示（演示模式快捷入口）</div>
                 <div className="quick-chip-row">
@@ -262,6 +330,7 @@ export function ChatView({
                     question={item.question}
                     startedAt={item.startedAt}
                     stepLabel={item.stepLabel}
+                    mode={item.mode}
                   />
                 );
               }
@@ -304,6 +373,7 @@ export function ChatView({
                   originalQuestion={item.originalQuestion}
                   error={item.error}
                   columns={currentFile.columns}
+                  examples={examples}
                   onRetry={(q) => onSendQuestion(q)}
                   onSelectExample={handleFillExample}
                   onGoUpload={() => onNavigate('upload')}
@@ -317,7 +387,7 @@ export function ChatView({
       </div>
 
       <form className="chat-composer" onSubmit={handleSubmit}>
-        {demoMode && items.length > 0 && !hasPendingClarification && (
+        {demoMode && questionMode === 'classic' && items.length > 0 && !hasPendingClarification && (
           <div className="demo-quick-bar">
             <span className="demo-quick-label">边界演示：</span>
             <div className="demo-quick-chips">
@@ -338,7 +408,7 @@ export function ChatView({
         )}
         {hasPendingClarification && (
           <div className="composer-lock-hint">
-            请先在上方澄清卡片中选择计算口径（或点击取消），再发起新提问。
+            请先在上方澄清卡片中选择分析口径（或点击取消），再发起新提问。
           </div>
         )}
         <div className="composer-row">
@@ -351,7 +421,7 @@ export function ChatView({
             placeholder={
               hasPendingClarification
                 ? '等待确认上方口径选项…'
-                : '输入中文问题，例如：各商品类别的销售额分别是多少？（Enter 发送，Shift+Enter 换行）'
+                : `输入中文问题，例如：${examples[0] ?? '各商品类别的销售额分别是多少？'}（Enter 发送，Shift+Enter 换行）`
             }
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {

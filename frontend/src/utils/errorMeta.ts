@@ -31,7 +31,7 @@ const ERROR_META_MAP: Record<ErrorCode, ErrorBehavior> = {
     isRefuse: true,
     retryable: false,
     guidance:
-      '当前原型聚焦单张销售表的描述性查询（汇总、筛选、分组、排序与时间趋势），暂不支持预测、因果归因或跨表关联。你可以尝试下方示例问题：',
+      '当前原型支持单张表的筛选、汇总、排序、数量限制和简单时间差分析，暂不支持预测、因果归因或跨表关联。你可以尝试下方示例问题：',
     showExamples: true,
   },
   NO_SUCH_FIELD: {
@@ -58,14 +58,24 @@ const ERROR_META_MAP: Record<ErrorCode, ErrorBehavior> = {
   },
   NOT_ANALYZABLE: {
     code: 'NOT_ANALYZABLE',
-    title: '无法将该问题解析为可靠查询',
+    title: '无法将该问题解析为可靠分析',
     badge: '无法解析拒答',
     severity: 'refuse',
     isRefuse: true,
     retryable: false,
     guidance:
-      '系统未能将问题映射到符合已确认口径的有效 SQL，为避免给出错误结论已停止执行。建议补充具体字段名、时间范围或尝试示例问法。',
+      '系统未能将问题映射为符合已确认口径的有效分析计划或查询，为避免给出错误结论已停止执行。建议补充具体字段名、时间范围或尝试示例问法。',
     showExamples: true,
+  },
+  NOT_SUPPORTED: {
+    code: 'NOT_SUPPORTED',
+    title: '当前分析组合暂不支持',
+    badge: '能力限制',
+    severity: 'warning',
+    isRefuse: false,
+    retryable: false,
+    guidance:
+      '当前执行器支持筛选、聚合、排序、数量限制和时间差计算。例如按计算出的 duration_seconds 分组等组合暂不支持，请调整分析步骤或问法后再试。',
   },
   INVALID_ARGUMENT: {
     code: 'INVALID_ARGUMENT',
@@ -96,7 +106,7 @@ const ERROR_META_MAP: Record<ErrorCode, ErrorBehavior> = {
     isRefuse: false,
     retryable: true,
     guidance:
-      '本次请求超出了等待时限（本地 DuckDB 执行预算 10 秒）。你可以点击重试，或通过增加时间/地区筛选条件缩小查询范围。',
+      '本次请求超出了等待时限（模型或本地 DuckDB 执行预算）。你可以点击重试，或通过增加时间/范围等筛选条件缩小查询范围。',
   },
   EXECUTION_ERROR: {
     code: 'EXECUTION_ERROR',
@@ -106,7 +116,7 @@ const ERROR_META_MAP: Record<ErrorCode, ErrorBehavior> = {
     isRefuse: false,
     retryable: true,
     guidance:
-      '生成的 SQL 在 DuckDB 执行时出现类型或聚合错误，已拦截原始异常信息以保护数据隐私。建议简化问法或明确指定字段名后重试。',
+      '生成的 SQL 或工具查询在 DuckDB 执行时出现类型或聚合错误，已拦截原始异常信息以保护数据隐私。建议简化问法或明确指定字段名后重试。',
     showColumns: true,
   },
   RESOURCE_EXCEEDED: {

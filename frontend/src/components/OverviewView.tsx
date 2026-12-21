@@ -197,7 +197,7 @@ export function OverviewView({ currentFile, onNavigate }: OverviewViewProps) {
         <div>
           <h3>本地优先与最小出站边界</h3>
           <p className="small-text">
-            CSV 明细数据与 DuckDB 查询执行均在你的本机完成。使用云端 LLM 生成 SQL
+            CSV 明细数据与 DuckDB 查询执行均在你的本机完成。使用云端 LLM 生成分析计划或 SQL
             时，系统仅发送用户提问、表名（<code>sales</code>
             ）、上方字段名与类型以及已确认口径，<strong>不发送原始数据行或查询结果</strong>
             。字段名与问题本身仍可能含敏感业务词，演示建议使用脱敏或模拟数据。

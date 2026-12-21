@@ -18,12 +18,26 @@ export type ErrorCode =
   | 'NO_SUCH_FIELD'
   | 'UNSUPPORTED_FIELD'
   | 'NOT_ANALYZABLE'
+  | 'NOT_SUPPORTED'
   | 'INVALID_ARGUMENT'
   | 'POLICY_DENIED'
   | 'TIMEOUT'
   | 'EXECUTION_ERROR'
   | 'RESOURCE_EXCEEDED'
   | 'DEPENDENCY_UNAVAILABLE';
+
+export type QuestionMode = 'agent' | 'classic';
+
+export interface AgentPlanStep {
+  tool: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface AgentPlan {
+  status: string;
+  steps: AgentPlanStep[];
+  confirmed?: Record<string, string>;
+}
 
 export interface ApiErrorResponse {
   status: 'error';
@@ -38,6 +52,7 @@ export interface ClarificationResponse {
   question: string;
   options: Record<string, string>;
   clarification_id: string;
+  session_id?: string;
 }
 
 export type CellValue = string | number | boolean | null;
@@ -53,6 +68,9 @@ export interface QuerySuccessResponse {
   generation_attempts?: number;
   filters?: string[];
   chart_type?: 'bar' | 'line' | 'table' | null;
+  session_id?: string;
+  unit?: string;
+  plan?: AgentPlan;
 }
 
 export type QuestionApiResponse =
@@ -77,6 +95,7 @@ export type ChatItem =
   | {
       id: string;
       kind: 'loading';
+      mode: QuestionMode;
       question: string;
       startedAt: number;
       stepLabel: string;
@@ -84,8 +103,10 @@ export type ChatItem =
   | {
       id: string;
       kind: 'clarification';
+      mode: QuestionMode;
       originalQuestion: string;
       clarificationId: string;
+      sessionId?: string;
       ruleId: string;
       prompt: string;
       options: Record<string, string>;

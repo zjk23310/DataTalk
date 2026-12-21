@@ -7,12 +7,14 @@ import {
   ShieldCheck,
   Upload,
 } from 'lucide-react';
-import { postQuestion, uploadCsvFile } from './api/client';
+import { postAgentQuestion, postQuestion, uploadCsvFile } from './api/client';
 import { ChatView } from './components/ChatView';
 import { OverviewView } from './components/OverviewView';
 import { SqlDrawer } from './components/SqlDrawer';
 import { UploadView } from './components/UploadView';
 import { createSampleSalesFile } from './data/sampleSales';
+import { createSampleTimeFile } from './data/sampleTime';
+import { createSessionId } from './utils/agent';
 import type {
   ActiveTab,
   ApiErrorResponse,
@@ -20,6 +22,7 @@ import type {
   ConfirmedStep,
   FileInfo,
   QuestionApiResponse,
+  QuestionMode,
   SqlDrawerPayload,
 } from './types';
 
@@ -45,6 +48,8 @@ export function App() {
   const [chatItems, setChatItems] = useState<ChatItem[]>([]);
   const [busy, setBusy] = useState(false);
   const [sqlDrawer, setSqlDrawer] = useState<SqlDrawerPayload | null>(null);
+  const [questionMode, setQuestionMode] = useState<QuestionMode>('agent');
+  const [agentSessionId, setAgentSessionId] = useState<string | null>(null);
 
   const hasPendingClarification = useMemo(
     () =>
@@ -64,6 +69,7 @@ export function App() {
     setUploadError(null);
     setChatItems([]);
     setSqlDrawer(null);
+    setAgentSessionId(null);
   }, []);
 
   const handleUploadFile = async (file: File) => {
@@ -86,13 +92,21 @@ export function App() {
     await handleUploadFile(createSampleSalesFile());
   };
 
+  const handleLoadDemoTimeSample = async () => {
+    await handleUploadFile(createSampleTimeFile());
+  };
+
   const appendApiOutcome = (
     loadingId: string,
     originalQuestion: string,
     response: QuestionApiResponse,
     confirmedSteps: ConfirmedStep[],
     stepNumber: number,
+    mode: QuestionMode,
   ) => {
+    if (response.status !== 'error' && typeof response.session_id === 'string' && response.session_id) {
+      setAgentSessionId(response.session_id);
+    }
     setChatItems((prev) => {
       const withoutLoading = prev.filter((item) => item.id !== loadingId);
 
@@ -100,8 +114,10 @@ export function App() {
         const card: ChatItem = {
           id: nextId('clarify'),
           kind: 'clarification',
+          mode,
           originalQuestion,
           clarificationId: response.clarification_id,
+          sessionId: response.session_id,
           ruleId: response.id,
           prompt: response.question,
           options: response.options,
@@ -144,6 +160,7 @@ export function App() {
       return;
     }
 
+    const mode = questionMode;
     const userItem: ChatItem = {
       id: nextId('user'),
       kind: 'user',
@@ -154,18 +171,31 @@ export function App() {
     const loadingItem: ChatItem = {
       id: loadingId,
       kind: 'loading',
+      mode,
       question: trimmed,
       startedAt: Date.now(),
-      stepLabel: '正在解析问题并检查口径…',
+      stepLabel: mode === 'agent' ? '正在生成分析计划并检查口径…' : '正在解析问题并检查口径…',
     };
 
     setChatItems((prev) => [...prev, userItem, loadingItem]);
     setBusy(true);
 
     try {
-      const payload = { file_id: currentFile.file_id, question: trimmed };
-      const response = await postQuestion(payload);
-      appendApiOutcome(loadingId, trimmed, response, [], 1);
+      let response: QuestionApiResponse;
+      if (mode === 'agent') {
+        const sessionId = agentSessionId ?? createSessionId();
+        if (!agentSessionId) {
+          setAgentSessionId(sessionId);
+        }
+        response = await postAgentQuestion({
+          file_id: currentFile.file_id,
+          session_id: sessionId,
+          question: trimmed,
+        });
+      } else {
+        response = await postQuestion({ file_id: currentFile.file_id, question: trimmed });
+      }
+      appendApiOutcome(loadingId, trimmed, response, [], 1, mode);
     } finally {
       setBusy(false);
     }
@@ -209,21 +239,35 @@ export function App() {
       {
         id: loadingId,
         kind: 'loading',
+        mode: target.mode,
         question: target.originalQuestion,
         startedAt: Date.now(),
-        stepLabel: '已提交确认口径，正在继续分析与执行查询…',
+        stepLabel:
+          target.mode === 'agent'
+            ? '已提交确认口径，正在继续生成计划或执行分析…'
+            : '已提交确认口径，正在继续分析与执行查询…',
       },
     ]);
     setBusy(true);
 
     try {
       // Per api-draft.md & team-handoff-a.md: submit option KEY (`choice`), not display label.
-      const payload = {
-        file_id: currentFile.file_id,
-        clarification_id: clarificationId,
-        choice: choiceKey,
-      };
-      const response = await postQuestion(payload);
+      let response: QuestionApiResponse;
+      if (target.mode === 'agent') {
+        response = await postAgentQuestion({
+          file_id: currentFile.file_id,
+          session_id: target.sessionId ?? agentSessionId ?? '',
+          clarification_id: clarificationId,
+          choice: choiceKey,
+          question: target.originalQuestion,
+        });
+      } else {
+        response = await postQuestion({
+          file_id: currentFile.file_id,
+          clarification_id: clarificationId,
+          choice: choiceKey,
+        });
+      }
 
       // Update the clarification card state based on outcome:
       // Per api-draft.md: valid choice consumes token; invalid choice does not.
@@ -250,6 +294,7 @@ export function App() {
         response,
         updatedSteps,
         target.stepNumber + 1,
+        target.mode,
       );
     } finally {
       setBusy(false);
@@ -367,6 +412,7 @@ export function App() {
               uploadError={uploadError}
               onUploadFile={handleUploadFile}
               onLoadDemoSample={handleLoadDemoSample}
+              onLoadDemoTimeSample={handleLoadDemoTimeSample}
               onNavigate={setActiveTab}
             />
           )}
@@ -380,6 +426,8 @@ export function App() {
               items={chatItems}
               busy={busy}
               hasPendingClarification={hasPendingClarification}
+              questionMode={questionMode}
+              onModeChange={setQuestionMode}
               onSendQuestion={(q) => void handleSendQuestion(q)}
               onConfirmClarification={(itemId, cId, key, label) =>
                 void handleConfirmClarification(itemId, cId, key, label)
@@ -388,10 +436,12 @@ export function App() {
               onClearChat={() => {
                 setChatItems([]);
                 setSqlDrawer(null);
+                setAgentSessionId(null);
               }}
               onOpenSql={setSqlDrawer}
               onNavigate={setActiveTab}
               onLoadDemoSample={handleLoadDemoSample}
+              onLoadDemoTimeSample={handleLoadDemoTimeSample}
             />
           )}
         </main>

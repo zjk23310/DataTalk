@@ -1,0 +1,47 @@
+import type { ConfirmedStep, QuerySuccessResponse } from '../types';
+
+export const CLARIFICATION_KEY_LABEL: Record<string, string> = {
+  metric: '指标口径',
+  order_status: '订单范围',
+  input_unit: '原始单位',
+  output_unit: '输出单位',
+  unit: '输出单位',
+  timezone: '时区',
+  cross_day: '跨天规则',
+  overlap: '重叠规则',
+};
+
+export const CLARIFICATION_OPTION_LABEL: Record<string, Record<string, string>> = {
+  metric: { quantity: '销售数量', amount: '销售金额' },
+  order_status: { completed: '仅已完成订单', all: '全部订单（含已取消订单）' },
+  unit: { seconds: '秒', minutes: '分钟', hours: '小时' },
+  input_unit: { seconds: '秒', minutes: '分钟', hours: '小时' },
+  output_unit: { seconds: '秒', minutes: '分钟', hours: '小时' },
+  timezone: { UTC: 'UTC', 'Asia/Shanghai': '中国标准时间（上海）' },
+  cross_day: { split: '按自然日拆分', start_day: '全部计入开始日期' },
+  overlap: { separate: '分别累计每条记录', union: '合并重叠时间后统计' },
+};
+
+export function clarificationKeyLabel(key: string): string {
+  return CLARIFICATION_KEY_LABEL[key] ?? key;
+}
+
+export function clarificationValueLabel(key: string, value: string): string {
+  return CLARIFICATION_OPTION_LABEL[key]?.[value] ?? value;
+}
+
+export function resolveResultUnit(
+  data: Pick<QuerySuccessResponse, 'unit' | 'clarifications'>,
+  confirmedSteps: ConfirmedStep[],
+): string | null {
+  const step = confirmedSteps.find((item) => item.id === 'unit' || item.id === 'output_unit');
+  if (step) {
+    return step.choiceLabel || clarificationValueLabel(step.id, step.choiceKey);
+  }
+  const unitKey = data.unit ?? data.clarifications?.unit ?? data.clarifications?.output_unit;
+  if (!unitKey) {
+    return null;
+  }
+  const key = data.clarifications?.output_unit ? 'output_unit' : 'unit';
+  return clarificationValueLabel(key, unitKey);
+}
