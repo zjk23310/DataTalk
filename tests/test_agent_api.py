@@ -250,15 +250,15 @@ def test_planner_errors_are_mapped_to_readable_responses(client, error, code, ht
 def test_unsupported_model_response_is_business_error(client):
     file_id = upload(client, "sample_sales.csv", SALES)
     with patch("datatalk.agent_planner._request", return_value={
-        "status": "unsupported", "message": "不支持预测",
+        "status": "unsupported", "message": "不支持因果推断",
     }):
         response = client.post("/api/agent/questions", json={
-            "file_id": file_id, "question": "预测明年销售额",
+            "file_id": file_id, "question": "分析销售变化的因果关系",
         })
     assert response.status_code == 200
     assert response.json()["status"] == "error"
     assert response.json()["code"] == "NOT_ANALYZABLE"
-    assert "预测" in response.json()["message"]
+    assert "因果" in response.json()["message"]
 
 
 def test_execution_error_is_returned_without_partial_rows(client, monkeypatch):
