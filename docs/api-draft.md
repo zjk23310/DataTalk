@@ -1,12 +1,12 @@
 # 接口草案
 
-> 联调版。B 已实现上传、取表结构、受控查询、单用户历史会话（SQLite 索引 + 持久化 CSV，多文件与 100 MB/20 个数据表配额）和多表比较；A 已实现最小提问接口、Agent 计划/执行/时长计算和预测确认流程；C 已实现电脑网页、图表、历史视图、多表比较和预测页面。Excel 导入、自动修复和手机网页适配仍待完成。见 [上传验证](B-upload.md)、[查询验证及运行说明](B-query.md)、[历史会话](history-sessions.md) 和 [前端实现](C-frontend.md)。
+> 联调版。B 已实现上传（CSV / Excel .xlsx）、取表结构、受控查询、单用户历史会话（SQLite 索引 + 持久化数据文件，多文件与 100 MB/20 个数据表配额）和多表比较；A 已实现最小提问接口、Agent 计划/执行/时长计算；C 已实现电脑网页、差异化图表、历史视图和多表比较。独立月度预测页面、公开预测接口和 Agent 预测流程已移除，预测与回测计算核心保留为内部模块。自动修复和手机网页适配仍待完成。见 [上传验证](B-upload.md)、[查询验证及运行说明](B-query.md)、[历史会话](history-sessions.md) 和 [前端实现](C-frontend.md)。
 
-> 2026-12-22 需求扩展：同一会话支持多份 CSV 数据表（单次上传硬上限 100 MB，会话原文件总量不超过 100 MB，最多 20 个数据表），多表分别汇总后比较，不做自动 JOIN。多文件会话、配额和多表比较已实现；`.xlsx` 导入仍待实现，详见文末“多文件会话、配额与 Excel 导入”。
+> 2026-12-22 需求扩展：同一会话支持多份 CSV / Excel 数据表（单次上传硬上限 100 MB，会话原文件总量不超过 100 MB，最多 20 个数据表），多表分别汇总后比较，不做自动 JOIN。多文件会话、配额、多表比较和 `.xlsx` 导入已实现；Excel 默认读取第一张可见工作表，上传接口可用 `sheet` 参数选择，详见文末“多文件会话、配额与 Excel 导入”。
 
 ## 上传数据（B，已实现）
 
-`POST /api/files` 使用 `multipart/form-data`，只上传一个名为 `file` 的文件。浏览器使用 FormData，交给浏览器生成带 boundary 的 Content-Type。成功为 HTTP 200。以下为样例文件的响应，实际 file_id 每次生成。
+`POST /api/files` 使用 `multipart/form-data`，只上传一个名为 `file` 的文件。浏览器使用 FormData，交给浏览器生成带 boundary 的 Content-Type。支持 `.csv` 与 `.xlsx`；Excel 可通过查询参数 `sheet` 指定可见工作表，未指定时读取第一张可见工作表。成功为 HTTP 200。以下为样例文件的响应，实际 file_id 每次生成。
 
 ```json
 {
@@ -23,13 +23,16 @@
     {"name": "订单金额", "type": "number"},
     {"name": "订单状态", "type": "string"}
   ],
-  "warnings": []
+  "warnings": [],
+  "format": "csv",
+  "sheet": null,
+  "sheets": []
 }
 ```
 
-- C 保存 `file_id`，按列顺序展示概览。缺列和 GBK 转码信息在 `warnings` 中，均为成功上传。无警告时返回空数组。
-- 上传只保留当前内存查询文件。新文件上传成功后旧 ID 立即失效，C 清空上一次的结果和澄清状态。上传失败仍可继续使用原文件。当前 `/api/questions` 与 `/api/agent/questions` 使用内存状态，服务重启后仍需重新上传；原始 CSV 和元数据会同时写入历史存储，供 `/api/sessions` 重启恢复和继续分析使用。
-- 非 CSV、表头和格式错误返回 HTTP 400 + `INVALID_ARGUMENT`，列数超限返回 400 + `RESOURCE_EXCEEDED`，文件超限返回 413 + `RESOURCE_EXCEEDED`。C 对非 2xx 也应读取响应 JSON。
+- C 保存 `file_id`，按列顺序展示概览。GBK 转码等文件解析信息在 `warnings` 中；不再按销售表模板提示缺列。无警告时返回空数组。
+- 上传只保留当前内存查询文件。新文件上传成功后旧 ID 立即失效，C 清空上一次的结果和澄清状态。上传失败仍可继续使用原文件。当前 `/api/questions` 与 `/api/agent/questions` 使用内存状态，服务重启后仍需重新上传；原始数据文件和元数据会同时写入历史存储，供 `/api/sessions` 重启恢复和继续分析使用。
+- 不支持的文件格式、表头和格式错误返回 HTTP 400 + `INVALID_ARGUMENT`，列数超限与文件超限按对应 `RESOURCE_EXCEEDED` 返回（超大上传为 413）。C 对非 2xx 也应读取响应 JSON。
 
 ```json
 {"status":"error","code":"INVALID_ARGUMENT","message":"列名重复，请将重复列重命名后再上传。"}
@@ -72,13 +75,13 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 - `success`：包含结果列、行、SQL、数据来源、筛选条件与可选图表类型。
 - `error`：包含稳定错误代码及可读提示；不能将错误展示为查询成功。
 
-成功返回 B 的查询结果并附带 `clarifications` 和生成次数 `generation_attempts`。对确认过的销量指标和订单范围，使用保守规则检查 SQL 是否有明显不一致；未通过时使用固定反馈重新生成一次，仍无法确认则以 HTTP 200 返回 `NOT_ANALYZABLE`，不执行查询。该检查并不能证明结果正确，复杂但有效的查询也可能被拒绝。B 的安全检查仍是必经入口。无效状态、策略拒绝和服务不可用等错误使用非 2xx HTTP 状态及错误 JSON；评测客户端读取非 2xx 的响应体并记录其中的 `code`。模型请求和 DuckDB 分别有各自超时，暂未设置整条链路总超时。SQL 执行失败后的修复及图表尚未实现。
+成功返回 B 的查询结果并附带 `clarifications` 和生成次数 `generation_attempts`。对确认过的销量指标和订单范围，使用保守规则检查 SQL 是否有明显不一致；未通过时使用固定反馈重新生成一次，仍无法确认则以 HTTP 200 返回 `NOT_ANALYZABLE`，不执行查询。该检查并不能证明结果正确，复杂但有效的查询也可能被拒绝。B 的安全检查仍是必经入口。无效状态、策略拒绝和服务不可用等错误使用非 2xx HTTP 状态及错误 JSON；评测客户端读取非 2xx 的响应体并记录其中的 `code`。模型请求和 DuckDB 分别有各自超时，暂未设置整条链路总超时。SQL 执行失败后的自动修复尚未实现；图表已实现。
 
 明确写操作请求、预测/因果推断及部分可由表结构判断的缺失字段、字段类型问题，在澄清前处理；这只是有限规则，不代表所有问题都能提前分类。模型可以返回空 SQL、拒答 `code` 和说明；只接受下表中业务拒答码及 `POLICY_DENIED`，未知拒答码统一按 `NOT_ANALYZABLE` 处理。业务拒答返回 HTTP 200，`POLICY_DENIED` 返回 403；模型超时返回 408 `TIMEOUT`，连接、配置或上游服务故障返回 503 `DEPENDENCY_UNAVAILABLE`。错误响应没有查询结果行，模型未拒答时生成的 SQL 仍须经过 B 的安全校验。
 
 ## Agent 提问（最小后端联通，已实现）
 
-`POST /api/agent/questions` 将计划器、服务端澄清状态和工具执行器串联起来，返回实际查询结果。旧的 `POST /api/questions` 保持不变。常规计划支持单表 `filter`、`calculate_duration`、`aggregate`、`sort`、`limit`；该接口的澄清状态仍在单进程内存中。明确的月度预测请求走[临时 Agent 预测确认流程](agent-forecast.md)，也可调用[独立预测接口](forecast-api.md)。SQLite 历史会话使用 `/api/sessions`，网页对话及历史会话目前不支持 Agent 预测。
+`POST /api/agent/questions` 将计划器、服务端澄清状态和工具执行器串联起来，返回实际查询结果。旧的 `POST /api/questions` 保持不变。常规计划支持单表 `filter`、`calculate_duration`、`aggregate`、`sort`、`limit`；该接口的澄清状态仍在单进程内存中。独立月度预测接口和 Agent 预测确认流程已移除；当前没有面向用户的预测入口。SQLite 历史会话使用 `/api/sessions`。预测与回测计算核心保留为内部模块，尚未接入网页或历史。
 
 ### 首次提问
 
@@ -153,22 +156,22 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 
 ### 状态、错误与范围
 
-- 本接口的澄清状态仅在当前单进程内存中保存；服务重启后失效。需要跨重启恢复时使用下一节的历史会话接口；该接口把会话、问题、澄清状态和结果保存到 SQLite，并把原始 CSV 保存到服务端持久目录。仍未实现跨设备恢复。
+- 本接口的澄清状态仅在当前单进程内存中保存；服务重启后失效。需要跨重启恢复时使用下一节的历史会话接口；该接口把会话、问题、澄清状态和结果保存到 SQLite，并把原始数据文件保存到服务端持久目录。仍未实现跨设备恢复。
 - 计划校验失败（非法工具、字段、顺序等）返回 HTTP 200 和 `{"status":"error","code":"NOT_ANALYZABLE","message":"..."}`；模型拒答按业务错误返回（`POLICY_DENIED` 为 403）；模型超时为 408 `TIMEOUT`；模型不可用为 503 `DEPENDENCY_UNAVAILABLE`。
 - 文件失效返回 404；澄清失效、会话/问题不匹配或选项非法返回 400 `INVALID_ARGUMENT`；执行阶段的安全拒绝、资源超时和查询错误沿用执行器与现有 `DataError` 错误码，不返回部分结果行。
-- 电脑网页使用历史会话接口进行 Agent 分析；历史会话已支持最多两份 CSV 的后端管理，网页可添加第二份文件并进行有限比较。临时 Agent 接口已支持受限预测，历史会话接口尚不保存预测；旧 `/api/questions` 保留。
+- 电脑网页使用历史会话接口进行 Agent 分析；历史会话支持最多 20 个数据表（CSV / Excel）的后端管理，网页可添加多份文件并进行有限比较。当前没有面向用户的预测入口；旧 `/api/questions` 保留。
 
-## 历史会话（SQLite + CSV，单用户最小后端，已实现）
+## 历史会话（SQLite + 数据文件，单用户最小后端，已实现）
 
-本分支按单用户、每个会话最多两份 CSV 实现历史会话的后端最小版本，不包含账号系统和跨用户隔离，仍按单个 uvicorn worker 运行。电脑网页已接入历史会话，页面可添加第二份 CSV；移除第二份文件暂为后端接口。旧的 `/api/questions`、`/api/agent/questions` 和 `/api/files` 保持兼容；历史会话使用 `/api/sessions` 接口。实现和测试说明见 [历史会话](history-sessions.md)。
+本分支按单用户、每个会话最多 20 个数据表（CSV / Excel）实现历史会话的后端版本，不包含账号系统和跨用户隔离，仍按单个 uvicorn worker 运行。电脑网页已接入历史会话，页面可添加多份数据表并进行有限比较。旧的 `/api/questions`、`/api/agent/questions` 和 `/api/files` 保持兼容；历史会话使用 `/api/sessions` 接口。实现和测试说明见 [历史会话](history-sessions.md)。
 
 ### 存储与恢复
 
-- 默认数据目录为项目根目录下的 `uploads/`，可用环境变量 `DATATALK_DATA_DIR` 覆盖。目录及 SQLite 文件已加入 `.gitignore`，不要提交真实用户 CSV、上传文件或数据库。
-- 原始 CSV 保存为 `uploads/files/<file_id>.csv`，SQLite 数据库为 `uploads/history.sqlite3`，原始 CSV 不存入 SQLite。
-- SQLite 保存 `files`（文件名、SHA-256、大小、行数、列和警告）、`sessions`（会话标题、主文件 `file_id`、创建/更新时间）、`session_files`（会话与最多两份 CSV 的关联、position 0/1 和主/副角色）和 `messages`（问题、状态、待确认状态、累计确认、计划、最终结果、错误）。`sessions.file_id` 继续作为第一份/主文件兼容字段；旧数据库启动时会自动补写 `session_files` 主文件关联。`messages` 中保存澄清令牌、待校验计划、选项和过期时间，因此服务重启后仍可继续未完成的澄清。
-- `/api/files` 上传成功时仍返回原响应；同时把原始 CSV 和文件元数据写入历史存储。上传失败或持久化失败不会替换当前内存文件。
-- 服务重启后，会话列表、详情和历史结果从 SQLite 读取，两份 CSV 的关联和文件状态都会恢复；继续提问时根据主文件 `file_id` 从磁盘重新载入原始 CSV。若任一 CSV 缺失、大小变化或 SHA-256 不一致，不会用同名文件顶替，并在 `files`/`files_message` 中明确提示。
+- 默认数据目录为项目根目录下的 `uploads/`，可用环境变量 `DATATALK_DATA_DIR` 覆盖。目录及 SQLite 文件已加入 `.gitignore`，不要提交真实用户数据文件、上传文件或数据库。
+- 原始 CSV / Excel 保存为 `uploads/files/<file_id>.csv` 或 `<file_id>.xlsx`，SQLite 数据库为 `uploads/history.sqlite3`，原始文件内容不存入 SQLite。
+- SQLite 保存 `files`（文件名、SHA-256、大小、行数、列和警告，以及文件格式、已选工作表和可用工作表列表）、`sessions`（会话标题、主文件 `file_id`、创建/更新时间）、`session_files`（会话与最多 20 个数据表的关联、position 和主/副角色）和 `messages`（问题、状态、待确认状态、累计确认、计划、最终结果、错误）。`sessions.file_id` 继续作为第一份/主文件兼容字段；旧数据库启动时会自动补写 `session_files` 主文件关联。`messages` 中保存澄清令牌、待校验计划、选项和过期时间，因此服务重启后仍可继续未完成的澄清。
+- `/api/files` 上传成功时仍返回原响应；同时把原始数据文件和文件元数据写入历史存储。上传失败或持久化失败不会替换当前内存文件。
+- 服务重启后，会话列表、详情和历史结果从 SQLite 读取，多份数据表的关联和文件状态都会恢复；继续提问时根据所选数据表的 `file_id` 从磁盘重新载入原始数据文件。若任一文件缺失、大小变化或 SHA-256 不一致，不会用同名文件顶替，并在 `files`/`files_message` 中明确提示。
 
 ### 接口
 
@@ -243,7 +246,7 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 - 会话不存在返回 404 `INVALID_ARGUMENT`。
 - 待确认消息的 `clarification` 包含 `clarification_id`、`id`、`question`、`options` 和 `expires_at`，可用于恢复或继续该澄清。
 
-#### 4. 关联第二份 CSV
+#### 4. 关联更多数据表
 
 `POST /api/sessions/{session_id}/files`
 
@@ -251,13 +254,13 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 {"file_id":"..."}
 ```
 
-`file_id` 来自另一次 `/api/files` 上传。请求体不允许额外字段。服务端校验会话存在、CSV 文件存在且 SHA-256 一致、当前会话文件数小于 2；通过后按 `position=1`（`role=secondary`）关联第二份 CSV，并返回更新后的会话详情（含 `files`）。重复关联同一文件返回 409 `INVALID_ARGUMENT`；已有两份文件再关联返回 409；文件不存在或已缺失返回 404；文件内容变化或损坏返回 409。第一份/主文件由创建会话时确定，不能通过此接口替换。
+`file_id` 来自另一次 `/api/files` 上传。请求体不允许额外字段。服务端校验会话存在、数据文件存在且 SHA-256 一致、当前会话文件数小于 20；通过后按下一个 `position`（`role=secondary`）关联数据表，并返回更新后的会话详情（含 `files`）。重复关联同一文件返回 409 `INVALID_ARGUMENT`；达到 20 个数据表再关联返回 409；文件不存在或已缺失返回 404；文件内容变化或损坏返回 409。第一份/主文件由创建会话时确定，不能通过此接口替换。
 
-#### 5. 移除第二份 CSV
+#### 5. 移除数据表
 
 `DELETE /api/sessions/{session_id}/files/{file_id}`
 
-只允许移除第二份 CSV（`position=1`）。删除关联并更新会话的 `updated_at`；仅当没有其他会话引用该文件时删除文件元数据及原始 CSV。返回更新后的会话详情，并附带 `removed_file_id` 和 `file_deleted`。尝试移除第一份主文件返回 409；文件未关联到当前会话返回 404。第二份文件缺失时仍可移除，从而回到单文件会话继续分析。
+只允许移除主文件以外的数据表（任意 `position>0`）。删除关联并更新会话的 `updated_at`；仅当没有其他会话引用该文件时删除文件元数据及原始数据文件。返回更新后的会话详情，并附带 `removed_file_id` 和 `file_deleted`。尝试移除第一份主文件返回 409；文件未关联到当前会话返回 404。非主文件缺失时仍可移除，继续分析其他数据表。
 
 #### 6. 在会话中提问
 
@@ -278,11 +281,11 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 - 请求体不允许额外字段，客户端不能提交 `plan`、`pending_plan`、`confirmed` 等；计划、累计选择和选项均由服务端从 SQLite 读取。
 - 成功响应与 Agent 接口一致，并额外包含 `message_id`。澄清响应包含 `clarification_id` 和 `expires_at`。业务错误以 HTTP 200 返回 `{"status":"error","code":"...","message":"..."}`，非 2xx 错误使用统一错误 JSON。
 - 服务重启后可继续同一会话的新问题，也可继续未过期的待确认澄清（计划和累计选择已持久化）。
-- 普通单表 Agent 问题使用主文件；明确的双表比较先询问记录数或同名数值列合计，再分别计算两份 CSV。
-- 双表比较的澄清选项及文件标识保存在服务端；确认后校验关联与文件内容，再执行两次独立受控只读查询。合并、关联和仅针对第二份文件的请求仍不支持。
+- 普通单表 Agent 问题使用主文件；明确的比较请求先询问记录数或同名数值列合计，再分别计算各数据表。
+- 比较的澄清选项及文件标识保存在服务端；确认后校验关联与文件内容，再执行各表独立受控只读查询。自动 JOIN 或合并仍不支持。
 - 仅比较主文件内部不同类别、状态或时间范围（如“比较已完成和已取消订单的订单金额”）的普通单表问题仍正常执行；边界判断不会因为问题里出现“比较”二字就一律拒绝。
-- 若任一文件缺失：继续提问返回 404 `INVALID_ARGUMENT`，消息中明确提示具体是第几份 CSV 及文件名；若文件内容变化或损坏：返回 409 `INVALID_ARGUMENT`。双文件会话可先移除缺失/损坏的第二份文件，再按单文件继续分析；第一份主文件缺失时需删除会话后重建。失败的提问会作为 `error` 状态保留在历史中，`GET` 详情仍能查看之前的结果。
-- 本次不实现把缺失文件重新关联到新上传文件；第一份文件需创建新会话，第二份文件需先移除原关联再上传并关联。单用户无鉴权，不做跨用户隔离。
+- 若任一文件缺失：继续提问返回 404 `INVALID_ARGUMENT`，消息中明确提示具体是第几份数据表及文件名；若文件内容变化或损坏：返回 409 `INVALID_ARGUMENT`。可先移除缺失/损坏的非主文件，再继续分析其余数据表；第一份主文件缺失时需删除会话后重建。失败的提问会作为 `error` 状态保留在历史中，`GET` 详情仍能查看之前的结果。
+- 当前不实现把缺失文件重新关联到新上传文件；第一份文件需创建新会话，非主文件需先移除原关联再上传并关联。单用户无鉴权，不做跨用户隔离。
 
 #### 7. 删除会话
 
@@ -358,41 +361,15 @@ HTTP 层不直接返回 `sql_generated`。`/api/questions` 收到该状态后，
 | `POST /api/sessions` | 新建会话 | 返回 `session_id`，关联上传文件和后续问题记录 |
 | `GET /api/sessions` | 会话列表 | 按身份过滤，分页返回标题、时间与文件摘要 |
 | `GET /api/sessions/{session_id}` | 查看会话 | 返回消息、问题、已确认口径、SQL、结果快照摘要 |
-| `DELETE /api/sessions/{session_id}` | 删除会话 | 按约定删除记录、结果快照与用户选择保存的原始 CSV |
+| `DELETE /api/sessions/{session_id}` | 删除会话 | 按约定删除记录、结果快照与用户选择保存的原始数据文件 |
 
 - 同一会话可关联多份 CSV/Excel 数据表；不再单独设置单文件 10 MB 上限，单次上传硬上限 100 MB，加入会话受会话剩余额度约束；会话原文件总量不超过 100 MB，最多 20 个数据表；当前单文件 ID 的生成和替换规则需要随会话生命周期调整。
 - SQLite 只在服务器端读写，客户端不直接访问数据库文件。
 - 身份识别、会话归属、保留期和备份方式待定；当前进程内的澄清状态仍按原方式工作。
 
-### 预测
+### 预测（已移除）
 
-预测继续使用 `POST /api/questions` 作为自然语言入口，成功响应增加 `result_kind` 和 `forecast`。普通查询保持原结构。
-
-```json
-{
-  "status": "success",
-  "result_kind": "forecast",
-  "columns": ["期间", "预测值", "下限", "上限"],
-  "rows": [["2026-05", 0, 0, 0]],
-  "sql": "SELECT ... GROUP BY ...",
-  "source": "sales_rich.csv",
-  "forecast": {
-    "metric": "订单金额",
-    "granularity": "month",
-    "horizon": 3,
-    "method": "linear_trend",
-    "history_periods": 24,
-    "backtest": {"baseline": "naive", "mae": 0, "rmse": 0, "mape": 0},
-    "history": [{"period": "2024-01", "value": 0}],
-    "predictions": [{"period": "2026-05", "value": 0, "lower": 0, "upper": 0}],
-    "disclaimer": "基于历史趋势的统计外推"
-  }
-}
-```
-
-- 默认预测 3 期、最多 6 期，至少 8 个连续周期；历史不足、时间列无效或序列不连续时拒绝。
-- 预测值和方法由后端计算，模型只识别指标、时间粒度、预测步数和已确认口径。
-- 不做因果推断、外部因素和多变量预测；区间及回测指标的具体定义待确认。
+当前版本已移除独立月度预测页面、`POST /api/forecasts/monthly` 和 Agent 预测确认流程；`datatalk/forecast.py` 与 `datatalk/forecast_data.py` 仅作为内部计算核心保留，尚未接入任何用户入口。后续将在新的深度解析图表入口中重新接入预测、回测与深度自然语言交互，届时再更新接口。
 
 ### 多表比较
 
@@ -414,16 +391,17 @@ HTTP 层不直接返回 `sql_generated`。`/api/questions` 收到该状态后，
 
 ## 多文件会话、配额与 Excel 导入（2026-12-22）
 
-多文件会话、100 MB / 20 个数据表配额和多表比较已实现；Excel 导入尚未实现，接口仍只接受 `.csv`。
+多文件会话、100 MB / 20 个数据表配额、多表比较和 Excel `.xlsx` 导入已实现。
 
 ### 文件格式与 Excel
 
-- 当前 `POST /api/files` 只接受 `.csv`，单次上传请求硬上限为 100 MB；不再设置独立单文件 10 MB 上限。加入会话时不得超过会话剩余额度。
-- Excel 待实现：`POST /api/files` 需接受 `.xlsx`，上传时选择一张工作表；响应应返回文件格式、可用工作表名和选定工作表；未指定时默认第一张可见工作表。读取单元格值和必要的缓存结果，不执行公式、宏或外部链接；加密、损坏、无法识别或超出限制的文件应返回可读的 `INVALID_ARGUMENT`。原始工作簿应持久保存并保留工作簿选择记录。
+- 当前 `POST /api/files` 接受 `.csv` 与 `.xlsx`，单次上传请求硬上限为 100 MB；不再设置独立单文件 10 MB 上限。加入会话时不得超过会话剩余额度。
+- Excel：`POST /api/files` 接受 `.xlsx`，可用查询参数 `sheet` 指定一张可见工作表；未指定时读取第一张可见工作表。响应返回 `format`、`sheet` 和可用工作表列表 `sheets`。只读取单元格值和公式缓存结果，不执行公式、宏或外部链接；加密、损坏、无法识别或超出限制的文件返回可读的 `INVALID_ARGUMENT`。原始工作簿持久保存，文件元数据保留格式和工作表选择；默认读取第一张可见工作表，隐藏工作表不会出现在可选列表中。
+- 实现使用 `openpyxl==3.1.5`（已在 `requirements.txt` 固定，纯 Python，兼容现有 Python 3.10+ 环境），以只读、`data_only=True` 方式打开 `.xlsx`；不执行宏。
 
 ### 会话文件与配额（已实现）
 
-- 同一会话可关联多份 CSV 数据表；单会话原文件总量不超过 100 MB，且最多 20 个数据表，任一达到上限即停止新增。
+- 同一会话可关联多份 CSV / Excel 数据表；单会话原文件总量不超过 100 MB，且最多 20 个数据表，任一达到上限即停止新增。
 - 超过单次上传 100 MB 硬上限，或加入会话后超过会话剩余额度/会话总量，返回 413 `RESOURCE_EXCEEDED`；超过单会话 20 个数据表上限返回 409 `INVALID_ARGUMENT`；均不覆盖已有文件。
 - 会话列表和详情返回 `files`（按 `position` 排序）、`file_count`、`total_size_bytes`、`max_files` 和 `max_bytes`。第一份文件继续作为旧接口的默认主文件；其他文件可在会话中选择分析。删除文件后释放会话配额。
 - 跨会话不按文件总数设限；服务器部署前需有全局容量、保留期和清理策略。

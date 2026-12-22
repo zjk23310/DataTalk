@@ -1,6 +1,8 @@
 # CSV 月度预测数据准备
 
-`forecast_csv_monthly` 为当前上传的单个 CSV 生成月度序列，并调用 [月度预测模块](forecast-core.md)。本阶段不接 Agent、HTTP 或网页，不调用模型。
+> 当前版本仅保留该内部数据准备模块，作为后续深度解析图表入口的复用基础，未接入任何公开入口。它沿用当前已解析文件，因此也适用于已选定的 Excel 工作表。
+
+`forecast_csv_monthly` 为当前上传的单个文件生成月度序列，并调用 [月度预测模块](forecast-core.md)。本阶段不接 Agent、HTTP 或网页，不调用模型。
 
 ```python
 from pathlib import Path

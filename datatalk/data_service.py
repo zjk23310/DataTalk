@@ -8,7 +8,7 @@ import duckdb
 
 from .database import open_database, query
 from .errors import DataError
-from .ingestion import parse_csv
+from .ingestion import parse_file
 from .sql_generator import TableSchema
 
 
@@ -24,11 +24,16 @@ _lock = Lock()
 _current: _Dataset | None = None
 
 
-def upload_csv(filename: str, content: bytes, *, persist=None) -> dict:
-    """Publish only a fully validated file. A failed upload leaves the old file usable."""
+def upload_file(
+    filename: str, content: bytes, *, sheet: str | None = None, persist=None,
+) -> dict:
+    """Publish only a fully validated CSV/Excel file.
+
+    A failed upload leaves the old file usable.
+    """
     global _current
     with _lock:
-        data = parse_csv(filename, content)
+        data = parse_file(filename, content, sheet=sheet)
         file_id = uuid4().hex
         db = open_database(data)
         if persist is not None:
@@ -43,13 +48,20 @@ def upload_csv(filename: str, content: bytes, *, persist=None) -> dict:
     return data.metadata(file_id)
 
 
-def activate_file(file_id: str, filename: str, content: bytes) -> None:
-    """Load a persisted CSV into the single runtime slot for a session question."""
+def upload_csv(filename: str, content: bytes, *, persist=None) -> dict:
+    """Backward-compatible CSV-only upload helper used by existing tests."""
+    return upload_file(filename, content, persist=persist)
+
+
+def activate_file(
+    file_id: str, filename: str, content: bytes, *, sheet: str | None = None,
+) -> None:
+    """Load a persisted CSV/Excel file into the single runtime slot."""
     global _current
     with _lock:
         if _current is not None and _current.file_id == file_id:
             return
-        data = parse_csv(filename, content)
+        data = parse_file(filename, content, sheet=sheet)
         db = open_database(data)
         if _current:
             _current.db.close()

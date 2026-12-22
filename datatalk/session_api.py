@@ -1,4 +1,4 @@
-"""Persistent single-user history sessions with up to two persistent CSV files."""
+"""Persistent single-user history sessions with up to 20 persistent data tables."""
 
 from datetime import datetime, timedelta, timezone
 from threading import Lock
@@ -192,13 +192,13 @@ def _load_and_activate(session: dict, store, file_id: str | None = None) -> tupl
         if target is None:
             raise DataError("INVALID_ARGUMENT", "所选数据表不属于当前会话。", 409)
     if not target:
-        raise DataError("DEPENDENCY_UNAVAILABLE", "历史会话未关联 CSV 文件，无法继续分析。", 503)
+        raise DataError("DEPENDENCY_UNAVAILABLE", "历史会话未关联数据文件，无法继续分析。", 503)
     file_id = target["file_id"]
     record, content = store.read_file(file_id)
     try:
-        activate_file(file_id, record["filename"], content)
+        activate_file(file_id, record["filename"], content, sheet=record.get("sheet"))
     except DataError as exc:
-        raise DataError("INVALID_ARGUMENT", f"会话关联的 CSV 文件无法读取：{exc.message}", 409) from None
+        raise DataError("INVALID_ARGUMENT", f"会话关联的数据文件无法读取：{exc.message}", 409) from None
     return file_id, record
 
 

@@ -100,7 +100,7 @@ def two_file_question_issue(question: str, files: list[dict]) -> str | None:
         )
     if secondary_only:
         return (
-            f"当前问题接口只分析第一份主文件，暂不支持只针对第二份 CSV{context}提问；"
+            f"当前问题接口只分析第一份主文件，暂不支持只针对第二份数据表{context}提问；"
             "请在会话详情查看第二份文件信息，或新建以该文件为主文件的单文件会话。"
         )
     if _AMBIGUOUS_SECOND.search(compact):
@@ -256,7 +256,7 @@ def resolve_question_targets(
         lowered, files, named=named, ordinals=ordinals, loose_ordinals=loose_ordinals,
     ):
         if len(files) < 2:
-            raise DataError("INVALID_ARGUMENT", "比较至少需要两个数据表，请先添加第二份 CSV 或更多数据表。")
+            raise DataError("INVALID_ARGUMENT", "比较至少需要两个数据表，请先添加第二份数据表或更多数据表。")
         if len(named) >= 2:
             return "compare", [file["file_id"] for file in named]
         if len(ordinals) >= 2:

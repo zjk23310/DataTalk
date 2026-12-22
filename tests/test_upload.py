@@ -54,9 +54,9 @@ class UploadTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assert_invalid(self.upload((FIXTURES / (name + ".csv")).read_bytes()), reason)
 
-    def test_missing_columns_are_reported_and_not_fabricated(self):
+    def test_missing_columns_are_not_fabricated_or_warned_as_sales(self):
         data = self.upload((FIXTURES / "missing_column.csv").read_bytes()).json()
-        self.assertIn("订单状态", data["warnings"][0])
+        self.assertEqual(data["warnings"], [])
         schema = get_schema(data["file_id"])
         self.assertEqual(len(schema.columns), 4)
         self.assertIsNone(next_clarification("销售额是多少？", schema))

@@ -1,4 +1,4 @@
-"""SQLite index and persistent CSV files for single-user history sessions."""
+"""SQLite index and persistent data files for single-user history sessions."""
 
 from __future__ import annotations
 
@@ -30,7 +30,10 @@ CREATE TABLE IF NOT EXISTS files (
     row_count INTEGER NOT NULL,
     columns_json TEXT NOT NULL,
     warnings_json TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    format TEXT NOT NULL DEFAULT 'csv',
+    sheet TEXT,
+    sheets_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -102,14 +105,14 @@ def _parse_iso(value: str | None) -> datetime | None:
 
 def file_position_label(position: int) -> str:
     if position == 0:
-        return "第一份 CSV"
+        return "第一份数据表"
     if position == 1:
-        return "第二份 CSV"
-    return f"第{position + 1}份 CSV"
+        return "第二份数据表"
+    return f"第{position + 1}份数据表"
 
 
 class HistoryStore:
-    """One SQLite database plus a directory of raw CSV files."""
+    """One SQLite database plus a directory of raw data files."""
 
     def __init__(self, root: Path):
         self.root = Path(root)
@@ -118,6 +121,7 @@ class HistoryStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self.files_dir.mkdir(parents=True, exist_ok=True)
         self._init_schema()
+        self._migrate_file_columns()
         self._migrate_session_files_table()
         self._migrate_message_columns()
         self._migrate_session_files()
@@ -140,6 +144,18 @@ class HistoryStore:
     def _init_schema(self) -> None:
         with self._connect() as connection:
             connection.executescript(_SCHEMA)
+
+    def _migrate_file_columns(self) -> None:
+        with self._connect() as connection:
+            columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(files)").fetchall()
+            }
+            if "format" not in columns:
+                connection.execute("ALTER TABLE files ADD COLUMN format TEXT NOT NULL DEFAULT 'csv'")
+            if "sheet" not in columns:
+                connection.execute("ALTER TABLE files ADD COLUMN sheet TEXT")
+            if "sheets_json" not in columns:
+                connection.execute("ALTER TABLE files ADD COLUMN sheets_json TEXT")
 
     def _migrate_session_files_table(self) -> None:
         """Older databases limited position to 0/1 through a CHECK constraint."""
@@ -197,14 +213,18 @@ class HistoryStore:
                 ("DEPENDENCY_UNAVAILABLE", "上次分析任务未完成，请重新提问。", _iso(_now())),
             )
 
-    def _file_path(self, file_id: str) -> Path:
+    def _file_path(self, file_id: str, file_format: str = "csv") -> Path:
         if not isinstance(file_id, str) or not _ID_RE.fullmatch(file_id):
             raise DataError("INVALID_ARGUMENT", "文件标识无效。")
-        return self.files_dir / f"{file_id}.csv"
+        if file_format not in ("csv", "xlsx"):
+            raise DataError("INVALID_ARGUMENT", "文件格式无效。")
+        suffix = ".xlsx" if file_format == "xlsx" else ".csv"
+        return self.files_dir / f"{file_id}{suffix}"
 
     def save_upload(self, file_id: str, metadata: dict, content: bytes) -> None:
-        """Persist the raw CSV and its public metadata after a successful upload."""
-        path = self._file_path(file_id)
+        """Persist the raw source file and its public metadata after a successful upload."""
+        file_format = metadata.get("format", "csv")
+        path = self._file_path(file_id, file_format)
         temp_path = self.files_dir / f".{file_id}.{uuid4().hex}.tmp"
         now = _iso(_now())
         digest = hashlib.sha256(content).hexdigest()
@@ -213,7 +233,8 @@ class HistoryStore:
             with self._connect() as connection:
                 connection.execute(
                     "INSERT INTO files (file_id, filename, sha256, size_bytes, row_count, "
-                    "columns_json, warnings_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "columns_json, warnings_json, created_at, format, sheet, sheets_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         file_id,
                         metadata.get("filename", ""),
@@ -223,6 +244,9 @@ class HistoryStore:
                         json.dumps(metadata.get("columns", []), ensure_ascii=False),
                         json.dumps(metadata.get("warnings", []), ensure_ascii=False),
                         now,
+                        file_format,
+                        metadata.get("sheet"),
+                        json.dumps(metadata.get("sheets", []), ensure_ascii=False),
                     ),
                 )
             try:
@@ -232,7 +256,7 @@ class HistoryStore:
                 with self._connect() as connection:
                     connection.execute("DELETE FROM files WHERE file_id = ?", (file_id,))
                 raise DataError(
-                    "DEPENDENCY_UNAVAILABLE", "保存上传 CSV 失败，请检查服务器存储目录。", 503,
+                    "DEPENDENCY_UNAVAILABLE", "保存上传文件失败，请检查服务器存储目录。", 503,
                 ) from exc
         except DataError:
             temp_path.unlink(missing_ok=True)
@@ -243,7 +267,7 @@ class HistoryStore:
         except (OSError, sqlite3.Error) as exc:
             temp_path.unlink(missing_ok=True)
             raise DataError(
-                "DEPENDENCY_UNAVAILABLE", "保存上传 CSV 失败，请检查服务器存储目录。", 503,
+                "DEPENDENCY_UNAVAILABLE", "保存上传文件失败，请检查服务器存储目录。", 503,
             ) from exc
 
     def get_file(self, file_id: str) -> dict | None:
@@ -261,6 +285,9 @@ class HistoryStore:
             "columns": json.loads(row["columns_json"]),
             "warnings": json.loads(row["warnings_json"]),
             "created_at": row["created_at"],
+            "format": row["format"] or "csv",
+            "sheet": row["sheet"],
+            "sheets": self._json(row["sheets_json"], []),
         }
 
     @staticmethod
@@ -274,6 +301,9 @@ class HistoryStore:
             "columns": json.loads(row["columns_json"]),
             "warnings": json.loads(row["warnings_json"]),
             "created_at": row["created_at"],
+            "format": row["format"] or "csv",
+            "sheet": row["sheet"],
+            "sheets": HistoryStore._json(row["sheets_json"], []),
             "position": position,
             "role": "primary" if position == 0 else "secondary",
         }
@@ -281,7 +311,8 @@ class HistoryStore:
     def _session_file_records(self, connection, session_id: str) -> list[dict]:
         rows = connection.execute(
             "SELECT sf.position, f.file_id, f.filename, f.sha256, f.size_bytes, "
-            "f.row_count, f.columns_json, f.warnings_json, f.created_at "
+            "f.row_count, f.columns_json, f.warnings_json, f.created_at, "
+            "f.format, f.sheet, f.sheets_json "
             "FROM session_files sf JOIN files f ON f.file_id = sf.file_id "
             "WHERE sf.session_id = ? ORDER BY sf.position ASC",
             (session_id,),
@@ -291,7 +322,7 @@ class HistoryStore:
         # Fallback for a database that somehow has no association row yet.
         row = connection.execute(
             "SELECT s.file_id, f.filename, f.sha256, f.size_bytes, f.row_count, "
-            "f.columns_json, f.warnings_json, f.created_at "
+            "f.columns_json, f.warnings_json, f.created_at, f.format, f.sheet, f.sheets_json "
             "FROM sessions s JOIN files f ON f.file_id = s.file_id WHERE s.session_id = ?",
             (session_id,),
         ).fetchone()
@@ -328,13 +359,13 @@ class HistoryStore:
 
     def file_status(self, record: dict, *, verify_hash: bool = False) -> dict:
         try:
-            path = self._file_path(record["file_id"])
+            path = self._file_path(record["file_id"], record.get("format", "csv"))
         except DataError:
-            return {"available": False, "message": "关联的 CSV 文件标识无效，无法继续分析。", "reason": "invalid"}
+            return {"available": False, "message": "关联的数据文件标识无效，无法继续分析。", "reason": "invalid"}
         if not path.is_file():
             return {
                 "available": False,
-                "message": "关联的 CSV 文件缺失，无法继续分析，请重新上传该 CSV。",
+                "message": "关联的数据文件缺失，无法继续分析，请重新上传该文件。",
                 "reason": "missing",
             }
         try:
@@ -342,13 +373,13 @@ class HistoryStore:
         except OSError:
             return {
                 "available": False,
-                "message": "关联的 CSV 文件无法读取，请重新上传该 CSV。",
+                "message": "关联的数据文件无法读取，请重新上传该文件。",
                 "reason": "unreadable",
             }
         if stat.st_size != record["size_bytes"]:
             return {
                 "available": False,
-                "message": "关联的 CSV 文件大小已变化，无法继续分析，请重新上传该 CSV。",
+                "message": "关联的数据文件大小已变化，无法继续分析，请重新上传该文件。",
                 "reason": "changed",
             }
         if verify_hash:
@@ -357,13 +388,13 @@ class HistoryStore:
             except OSError:
                 return {
                     "available": False,
-                    "message": "关联的 CSV 文件无法读取，请重新上传该 CSV。",
+                    "message": "关联的数据文件无法读取，请重新上传该文件。",
                     "reason": "unreadable",
                 }
             if digest != record["sha256"]:
                 return {
                     "available": False,
-                    "message": "关联的 CSV 文件内容已变化或损坏，无法继续分析，请重新上传该 CSV。",
+                    "message": "关联的数据文件内容已变化或损坏，无法继续分析，请重新上传该文件。",
                     "reason": "changed",
                 }
         return {"available": True, "message": "", "reason": ""}
@@ -371,27 +402,27 @@ class HistoryStore:
     def read_file(self, file_id: str) -> tuple[dict, bytes]:
         record = self.get_file(file_id)
         if record is None:
-            raise DataError("INVALID_ARGUMENT", "CSV 文件记录不存在，请重新上传。", 404)
+            raise DataError("INVALID_ARGUMENT", "数据文件记录不存在，请重新上传。", 404)
         try:
-            content = self._file_path(file_id).read_bytes()
+            content = self._file_path(file_id, record.get("format", "csv")).read_bytes()
         except FileNotFoundError:
             raise DataError(
-                "INVALID_ARGUMENT", "关联的 CSV 文件缺失，无法继续分析，请重新上传该 CSV。", 404,
+                "INVALID_ARGUMENT", "关联的数据文件缺失，无法继续分析，请重新上传该文件。", 404,
             ) from None
         except OSError:
             raise DataError(
-                "INVALID_ARGUMENT", "关联的 CSV 文件无法读取，请重新上传该 CSV。", 409,
+                "INVALID_ARGUMENT", "关联的数据文件无法读取，请重新上传该文件。", 409,
             ) from None
         if len(content) != record["size_bytes"] or hashlib.sha256(content).hexdigest() != record["sha256"]:
             raise DataError(
-                "INVALID_ARGUMENT", "关联的 CSV 文件内容已变化或损坏，无法继续分析，请重新上传该 CSV。", 409,
+                "INVALID_ARGUMENT", "关联的数据文件内容已变化或损坏，无法继续分析，请重新上传该文件。", 409,
             )
         return record, content
 
     def create_session(self, file_id: str, title: str | None = None) -> dict:
         record = self.get_file(file_id)
         if record is None:
-            raise DataError("INVALID_ARGUMENT", "文件不存在或尚未保存，请先上传 CSV。", 404)
+            raise DataError("INVALID_ARGUMENT", "文件不存在或尚未保存，请先上传 CSV 或 Excel 文件。", 404)
         status = self.file_status(record, verify_hash=True)
         if not status["available"]:
             raise DataError("INVALID_ARGUMENT", status["message"], 404 if status["reason"] == "missing" else 409)
@@ -441,7 +472,7 @@ class HistoryStore:
                 (session_id,),
             ).fetchall()
             if any(row["file_id"] == file_id for row in rows):
-                raise DataError("INVALID_ARGUMENT", "该 CSV 文件已关联到当前会话。", 409)
+                raise DataError("INVALID_ARGUMENT", "该文件已关联到当前会话。", 409)
             if len(rows) >= MAX_SESSION_FILES:
                 raise DataError(
                     "INVALID_ARGUMENT",
@@ -475,7 +506,7 @@ class HistoryStore:
                 )
         session = self.get_session(session_id, verify_hash=True)
         if session is None:
-            raise DataError("DEPENDENCY_UNAVAILABLE", "关联 CSV 失败，请稍后重试。", 503)
+            raise DataError("DEPENDENCY_UNAVAILABLE", "关联文件失败，请稍后重试。", 503)
         return session
 
     def detach_file(self, session_id: str, file_id: str) -> dict:
@@ -491,13 +522,17 @@ class HistoryStore:
                 (session_id, file_id),
             ).fetchone()
             if row is None:
-                raise DataError("INVALID_ARGUMENT", "该 CSV 文件未关联到当前会话。", 404)
+                raise DataError("INVALID_ARGUMENT", "该文件未关联到当前会话。", 404)
             if row["position"] == 0:
                 raise DataError(
                     "INVALID_ARGUMENT",
-                    "第一份 CSV 不能单独移除；如需更换主文件，请删除会话后重新创建。",
+                    "第一份数据表不能单独移除；如需更换主文件，请删除会话后重新创建。",
                     409,
                 )
+            format_row = connection.execute(
+                "SELECT format FROM files WHERE file_id = ?", (file_id,),
+            ).fetchone()
+            file_format = format_row["format"] if format_row is not None else "csv"
             connection.execute(
                 "DELETE FROM session_files WHERE session_id = ? AND file_id = ?",
                 (session_id, file_id),
@@ -521,12 +556,12 @@ class HistoryStore:
                 file_deleted = True
         if file_deleted:
             try:
-                self._file_path(file_id).unlink(missing_ok=True)
+                self._file_path(file_id, file_format).unlink(missing_ok=True)
             except (OSError, DataError):
                 pass
         session = self.get_session(session_id, verify_hash=True)
         if session is None:
-            raise DataError("DEPENDENCY_UNAVAILABLE", "移除 CSV 关联失败，请稍后重试。", 503)
+            raise DataError("DEPENDENCY_UNAVAILABLE", "移除文件关联失败，请稍后重试。", 503)
         return {**session, "removed_file_id": file_id, "file_deleted": file_deleted}
 
     def list_sessions(self) -> list[dict]:
@@ -568,6 +603,9 @@ class HistoryStore:
             "warnings": record["warnings"],
             "size_bytes": record["size_bytes"],
             "created_at": record["created_at"],
+            "format": record.get("format", "csv"),
+            "sheet": record.get("sheet"),
+            "sheets": record.get("sheets", []),
             "available": status["available"],
             "message": status["message"],
             "position": position,
@@ -782,6 +820,12 @@ class HistoryStore:
             file_ids = [item["file_id"] for item in file_rows]
             if primary_file_id not in file_ids:
                 file_ids.insert(0, primary_file_id)
+            format_rows = connection.execute(
+                "SELECT file_id, format FROM files WHERE file_id IN ("
+                + ",".join("?" for _ in file_ids) + ")",
+                file_ids,
+            ).fetchall() if file_ids else []
+            formats = {item["file_id"]: item["format"] or "csv" for item in format_rows}
             connection.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
             connection.execute("DELETE FROM session_files WHERE session_id = ?", (session_id,))
             connection.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
@@ -792,7 +836,7 @@ class HistoryStore:
                     files_deleted.append(file_id)
         for file_id in files_deleted:
             try:
-                self._file_path(file_id).unlink(missing_ok=True)
+                self._file_path(file_id, formats.get(file_id, "csv")).unlink(missing_ok=True)
             except (OSError, DataError):
                 pass
         return {

@@ -177,7 +177,7 @@ def test_attach_limits_and_primary_protection(tmp_path):
     with pytest.raises(DataError) as err:
         store.detach_file(session_id, "file-1")
     assert err.value.http_status == 409
-    assert "第一份 CSV" in err.value.message
+    assert "第一份数据表" in err.value.message
 
     with pytest.raises(DataError) as err:
         store.detach_file(session_id, "missing-file")

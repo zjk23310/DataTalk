@@ -5,14 +5,12 @@ import {
   MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
-  TrendingUp,
   Upload,
 } from 'lucide-react';
 import { postQuestion, uploadCsvFile } from './api/client';
 import { askHistory, attachHistoryFile, createHistory, getHistory, listHistory, type HistoryFile, type HistorySummary } from './api/history';
 import { historyToChat } from './utils/history';
 import { HistoryView } from './components/HistoryView';
-import { ForecastView } from './components/ForecastView';
 import { ChatView } from './components/ChatView';
 import { OverviewView } from './components/OverviewView';
 import { SqlDrawer } from './components/SqlDrawer';
@@ -507,18 +505,6 @@ export function App() {
                   <span className="nav-label">历史会话</span>
                 </button>
               </li>
-              <li>
-                <button
-                  type="button"
-                  className={activeTab === 'forecast' ? 'nav-item nav-item-active' : 'nav-item'}
-                  title={sidebarCollapsed ? '月度预测' : undefined}
-                  disabled={busy || uploading || historyLoading}
-                  onClick={() => setActiveTab('forecast')}
-                >
-                  <TrendingUp size={17} />
-                  <span className="nav-label">月度预测</span>
-                </button>
-              </li>
             </ul>
           </nav>
 
@@ -533,7 +519,6 @@ export function App() {
         </aside>
 
         <main className="app-main">
-          {activeTab === 'forecast' && <ForecastView key={currentFile?.file_id ?? 'none'} currentFile={currentFile} requiresUpload={restored || sessionFiles.length > 1 || Boolean(fileUnavailable)} onUpload={() => setActiveTab('upload')} />}
           {activeTab === 'history' && <HistoryView sessions={historySessions} loading={historyLoading} error={historyError} onRefresh={() => void refreshHistory()} onOpen={(id) => void openHistory(id)} />}
           {activeTab === 'upload' && (
             <UploadView
