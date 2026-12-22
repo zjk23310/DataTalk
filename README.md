@@ -4,7 +4,7 @@
 
 ## 项目状态
 
-项目处于原型阶段：已实现 CSV 上传、字段识别、有限范围的口径澄清、SQL 生成、受控 DuckDB 查询、Agent 工具分析、网页端历史会话，以及每个会话最多两份 CSV 的后端关联与持久化管理。已支持两表基础比较、[电脑网页月度预测](docs/forecast-frontend.md)及[临时 Agent 预测接口](docs/agent-forecast.md)；预测尚未接入网页对话和历史保存，Android 和部署尚未实现。
+项目处于原型阶段：已实现 CSV 上传、字段识别、有限范围的口径澄清、SQL 生成、受控 DuckDB 查询、Agent 工具分析、网页端历史会话，以及每个会话最多两份 CSV 的后端关联与持久化管理。已支持两表基础比较、[电脑网页月度预测](docs/forecast-frontend.md)及[临时 Agent 预测接口](docs/agent-forecast.md)；预测尚未接入网页对话和历史保存，手机网页适配和部署尚未完成。
 
 ## 原型目标
 
