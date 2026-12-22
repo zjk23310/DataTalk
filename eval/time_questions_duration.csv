@@ -1,0 +1,9 @@
+﻿id,suite,category,question,expected_type,expected_value,expected_sql,difficulty,notes,agent_answers,expected_clarifications,expected_message_contains
+TD01,应用分组,group_by,各应用的使用时长合计（分钟）是多少？,pairs,浏览器:145|编辑器:180|通讯:45|空闲:180,,medium,已有时长结构；全部数值单位为分钟；空闲作为应用值保留,"{""input_unit"": ""minutes"", ""output_unit"": ""minutes""}",input_unit|output_unit,
+TD02,活动分组,group_by,各活动的使用时长合计（分钟）是多少？,pairs,查资料:145|写代码:120|调试:60|沟通:45|整理代码:0|空闲:180,,medium,已有时长结构；按活动分组,"{""input_unit"": ""minutes"", ""output_unit"": ""minutes""}",input_unit|output_unit,
+TD03,日期筛选,filter,2026-01-01 各应用的使用时长（分钟）是多少？,pairs,浏览器:120|编辑器:120,,medium,已有时长结构；日期过滤再加应用分组,"{""input_unit"": ""minutes"", ""output_unit"": ""minutes""}",input_unit|output_unit,
+TD04,日期筛选,filter,2026-01-02 各应用的使用时长（分钟）是多少？,pairs,编辑器:60|通讯:45,,medium,已有时长结构；日期过滤再加应用分组,"{""input_unit"": ""minutes"", ""output_unit"": ""minutes""}",input_unit|output_unit,
+TD05,日期筛选,filter,2026-01-03 各应用的使用时长（分钟）是多少？,pairs,浏览器:25|编辑器:0|空闲:180,,medium,已有时长结构；保留 0 时长与空闲值,"{""input_unit"": ""minutes"", ""output_unit"": ""minutes""}",input_unit|output_unit,
+TD06,单位换算,conversion,编辑器使用时长合计（小时）是多少？,number,3.0,,medium,已有时长结构；输入分钟，输出小时,"{""input_unit"": ""minutes"", ""output_unit"": ""hours""}",input_unit|output_unit,
+TD07,单位换算,conversion,2026-01-01 浏览器使用时长合计（秒）是多少？,number,7200,,medium,已有时长结构；输入分钟，输出秒,"{""input_unit"": ""minutes"", ""output_unit"": ""seconds""}",input_unit|output_unit,
+TD08,筛选,filter,空闲记录的使用时长合计（分钟）是多少？,number,180,,medium,过滤应用“空闲”；这里只验证显式过滤，不推断生产力,"{""input_unit"": ""minutes"", ""output_unit"": ""minutes""}",input_unit|output_unit,

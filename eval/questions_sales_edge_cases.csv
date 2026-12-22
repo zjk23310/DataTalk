@@ -1,0 +1,15 @@
+﻿id,suite,category,question,expected_type,expected_value,expected_sql,difficulty,notes
+SE01,汇总,aggregate,全部订单（含已取消和待处理）的销售总额是多少？,number,1564.10,"SELECT SUM(""订单金额"") FROM sales",easy,含空金额记录，空金额不计入求和
+SE02,汇总,count,已完成订单共有多少笔？,number,13,"SELECT COUNT(*) FROM sales WHERE ""订单状态"" = '已完成'",easy,16 行中 13 笔已完成
+SE03,汇总,aggregate,已取消订单的销售金额合计是多少？,number,334.70,"SELECT SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已取消'",easy,两条已取消
+SE04,汇总,aggregate,待处理订单的销售金额合计是多少？,number,39.50,"SELECT SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '待处理'",easy,一条待处理
+SE05,汇总,aggregate,已完成订单的销售总额是多少？,number,1189.90,"SELECT SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成'",easy,空金额 E006 不计入
+SE06,缺失值,missing_value,已完成订单中订单金额缺失的有多少笔？,number,1,"SELECT COUNT(*) FROM sales WHERE ""订单状态"" = '已完成' AND ""订单金额"" IS NULL",medium,E006 订单金额为空
+SE07,缺失值,missing_value,已完成订单中销售数量缺失的有多少笔？,number,1,"SELECT COUNT(*) FROM sales WHERE ""订单状态"" = '已完成' AND ""销售数量"" IS NULL",medium,E005 销售数量为空
+SE08,缺失值,missing_value,已完成订单中销售地区缺失的销售金额合计是多少？,number,36.50,"SELECT SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' AND ""销售地区"" IS NULL",medium,E007 地区为空，金额为 36.50
+SE09,筛选,filter,已完成订单中订单金额为 0 的有多少笔？,number,1,"SELECT COUNT(*) FROM sales WHERE ""订单状态"" = '已完成' AND ""订单金额"" = 0",medium,E011 金额为 0；空金额不算 0
+SE10,筛选,filter,销售地区为华北的已完成订单销售额是多少？,number,39.50,"SELECT SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' AND ""销售地区"" = '华北'",easy,E005 一条已完成
+SE11,筛选,filter,商品名称中含有英文逗号的已完成订单销售额是多少？,number,128.00,"SELECT SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' AND ""商品名称"" LIKE '%,%'",medium,"E010 商品名“礼盒,经典款”需正确解析引号"
+SE12,分组,group_by,各商品类别的已完成订单销售额分别是多少？,pairs,食品:552.40|数码:536.00|文具:65.00|家居:36.50,"SELECT ""商品类别"", SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' GROUP BY 1 ORDER BY 2 DESC",medium,按类别汇总，空金额不计入
+SE13,筛选,filter,2024 年已完成订单的销售总额是多少？,number,89.90,"SELECT SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' AND ""订单日期"" >= '2024-01-01' AND ""订单日期"" < '2025-01-01'",medium,E001 为 2024-02-29，测试闰年边界
+SE14,筛选,filter,华东地区的已完成订单销售额是多少（包含“华东地区”写法）？,number,467.70,"SELECT SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' AND ""销售地区"" IN ('华东', '华东地区')",hard,E001、E002、E008、E009；值归一后应为 467.70

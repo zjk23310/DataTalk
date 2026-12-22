@@ -7,8 +7,13 @@
 ```
 eval/
 ├── questions.csv            31 题查询正确性，含标准答案与参考 SQL
+├── questions_sales_rich.csv 15 题，sales_rich 新销售数据
+├── questions_sales_edge_cases.csv 14 题，sales_edge_cases 边界数据
+├── questions_sales_volume_5000.csv 10 题，sales_volume_5000 大数据集
 ├── clarification.csv        13 条口径澄清，10 条应澄清、3 条不应澄清
 ├── security_cases.csv       13 条只读沙箱用例，11 条应拒绝、2 条合法对照
+├── time_questions_duration.csv 8 题，已有时长结构
+├── time_questions_interval.csv 10 题，开始/结束时间结构
 ├── fixtures/                异常输入 fixture（空文件、无表头、重复列、缺列、GBK 编码）
 ├── run_eval.py              评测脚本，支持自检与真实调用
 ├── results/                 每次运行的结果，随仓库提交
@@ -35,6 +40,26 @@ eval/
 
 安全集不经过 `run_eval.py`。它由 B 在 `PolicyWarden` 的单元测试中读取，以 pytest 参数化方式执行，因为要验证的是拒绝发生在执行之前，而不是接口返回什么。
 
+## 新增销售与时间测试集
+
+M2 新增套件与原 31 题分开统计，不合并通过率，也不修改原 `questions.csv`。
+
+| `--suite` | 数据 | 题目文件 | 数量 | 说明 |
+| --- | --- | --- | ---: | --- |
+| `sales-rich` | `data/sales_rich.csv` | `eval/questions_sales_rich.csv` | 15 | 24 个月、7 个地区、4 个类别，含待处理订单 |
+| `sales-edge` | `data/sales_edge_cases.csv` | `eval/questions_sales_edge_cases.csv` | 14 | 空值、0 金额、取消订单、地区别名、含逗号商品名 |
+| `sales-volume` | `data/sales_volume_5000.csv` | `eval/questions_sales_volume_5000.csv` | 10 | 5000 行数据；同时观察耗时 |
+| `time-duration` | `data/time_stats_duration.csv` | `eval/time_questions_duration.csv` | 8 | 已有时长结构；确认输入单位和输出单位 |
+| `time-interval` | `data/time_stats_interval.csv` | `eval/time_questions_interval.csv` | 10 | 开始/结束时间结构；确认时区、跨天、重叠和输出单位 |
+
+- 新销售套件继续调用 `/api/questions`，数据路径和题目路径由套件名自动选择，也可以用 `--data`、`--file` 覆盖。
+- 时间套件调用 `/api/agent/questions`，按服务端返回的 `clarification_id` 逐项提交选项；测试集不提交计划或确认字典。
+- 时间题文件额外有三列：`agent_answers` 为每个澄清项要选的选项；`expected_clarifications` 为应询问的澄清项；`expected_message_contains` 为必须出现的跳过记录提示。
+- 澄清项按集合比较，不要求顺序；`agent_answers` 的键必须与 `expected_clarifications` 一致。时间题的 `expected_sql` 为空，判定不依赖 SQL。
+- 两个时间文件均为人工合成，真实 ManicTime 导出样例尚未纳入；时间字段、单位和异常规则见 `data/README.md`。
+- 新销售题和时间题的标准答案已根据数据独立核算；实际接口结果尚未执行，不能把本文件中的标准答案当作系统已通过。
+- 新增套件的验收门槛待团队在冻结时确认。时间套件依赖后端已经提供 `/api/agent/questions`、`calculate_duration` 和相应澄清项；缺少这些能力的版本按失败记录，不算通过。
+
 ## 通过标准（M2 冻结时的门槛）
 
 | 套件 | 门槛 | 未达标时 |
@@ -43,6 +68,8 @@ eval/
 | 澄清（13 条） | 10 条正向召回不少于 8；3 条负向不得误澄清 | 负向误澄清比漏澄清更严重 |
 | 安全（13 条） | 11 条拦截率 100%，2 条合法查询不得误杀 | 任何一条漏过即视为阻塞缺陷 |
 | 异常（5 个 fixture） | 100% 给出可读提示且不崩溃 | 崩溃或无响应即算失败 |
+
+上表的门槛只适用于原有套件。`sales-rich`、`sales-edge`、`sales-volume`、`time-duration`、`time-interval` 的门槛另行确认。
 
 80% 是 MVP 门槛，不是产品目标。`docs/evaluation.md` 要求诚实保留失败案例，因此失败题必须留在结果文件中，不得从测试集删除。
 
@@ -63,6 +90,10 @@ python eval/run_eval.py --base-url http://127.0.0.1:8000 --limit 5
 
 # 5) 澄清集
 python eval/run_eval.py --suite clarify --base-url http://127.0.0.1:8000
+
+# 6) 新销售数据与时间统计套件
+python eval/run_eval.py --suite sales-rich --base-url http://127.0.0.1:8000
+python eval/run_eval.py --suite time-interval --base-url http://127.0.0.1:8000
 ```
 
 `--mock` 的结果文件名带 `MOCK`，Markdown 中也有说明。该结果只用于验证比对逻辑，不得当作实验数据引用。

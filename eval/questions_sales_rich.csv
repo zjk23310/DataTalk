@@ -1,0 +1,16 @@
+﻿id,suite,category,question,expected_type,expected_value,expected_sql,difficulty,notes
+SR01,汇总,aggregate,已完成订单的销售总额是多少？,number,121594.30,"SELECT SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成'",easy,sales_rich；全部 24 个月
+SR02,汇总,count,已完成订单共有多少笔？,number,468,"SELECT COUNT(*) FROM sales WHERE ""订单状态"" = '已完成'",easy,sales_rich；包含待处理与已取消订单
+SR03,汇总,aggregate,全部订单（含已取消和待处理）的销售总额是多少？,number,147334.00,"SELECT SUM(""订单金额"") FROM sales",easy,sales_rich；不按状态过滤
+SR04,汇总,aggregate,已取消订单的销售金额合计是多少？,number,14143.80,"SELECT SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已取消'",easy,已取消订单
+SR05,汇总,aggregate,待处理订单的销售金额合计是多少？,number,11595.90,"SELECT SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '待处理'",medium,新增待处理状态
+SR06,汇总,aggregate,已完成订单的销售数量合计是多少？,number,2113,"SELECT SUM(""销售数量"") FROM sales WHERE ""订单状态"" = '已完成'",medium,数量口径，不是金额
+SR07,汇总,ratio,订单取消率是多少（按全部订单笔数，百分比，保留一位小数）？,number,12.2,"SELECT 100.0 * COUNT(*) FILTER (WHERE ""订单状态"" = '已取消') / COUNT(*) FROM sales",hard,70 / 576，约为 12.1528%
+SR08,汇总,aggregate,已完成订单的平均订单金额是多少？,number,259.82,"SELECT AVG(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成'",medium,已完成订单 468 笔
+SR09,分组,group_by,各商品类别的已完成订单销售额分别是多少？,pairs,数码:49096.50|食品:29824.90|家居:27422.70|文具:15250.20,"SELECT ""商品类别"", SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' GROUP BY 1 ORDER BY 2 DESC",medium,四个类别
+SR10,分组,group_by,各销售地区的已完成订单销售额分别是多少？,pairs,东北:20620.10|华东:19922.20|华南:17814.90|华北:17577.80|西北:16826.50|西南:16080.50|华中:12752.30,"SELECT ""销售地区"", SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' GROUP BY 1 ORDER BY 2 DESC",medium,七个地区
+SR11,排序,top_n,已完成订单销售额最高的前五个商品是哪些？,pairs,键盘:25857.00|无线鼠标:18216.00|保温杯:18012.00|咖啡豆:16631.50|钢笔:11635.00,"SELECT ""商品名称"", SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' GROUP BY 1 ORDER BY 2 DESC LIMIT 5",medium,前五名
+SR12,趋势,trend,2026 年 12 月已完成订单的销售额比 11 月多多少钱？,number,1035.40,"SELECT (SELECT SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' AND strftime(""订单日期"", '%Y-%m') = '2026-12') - (SELECT SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' AND strftime(""订单日期"", '%Y-%m') = '2026-11')",hard,5503.10 - 4467.70
+SR13,趋势,trend,已完成订单中销售额最高的月份是哪个月？,text,2026-10,"SELECT strftime(""订单日期"", '%Y-%m'), SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' GROUP BY 1 ORDER BY 2 DESC LIMIT 1",medium,28 个月中的最高值
+SR14,排序,top_n,已完成订单中单笔金额最高的订单是多少钱？,number,1352.00,"SELECT MAX(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成'",medium,订单 S000384
+SR15,筛选,filter,2025 年已完成订单的销售总额是多少？,number,59237.10,"SELECT SUM(""订单金额"") FROM sales WHERE ""订单状态"" = '已完成' AND ""订单日期"" >= '2025-01-01' AND ""订单日期"" < '2026-01-01'",medium,按年份过滤

@@ -10,6 +10,8 @@
     python eval/run_eval.py --suite clarify --mock        # 澄清集自检
     python eval/run_eval.py --base-url http://127.0.0.1:8000
     python eval/run_eval.py --base-url http://127.0.0.1:8000 --suite clarify
+    python eval/run_eval.py --suite sales-rich --base-url http://127.0.0.1:8000
+    python eval/run_eval.py --suite time-interval --base-url http://127.0.0.1:8000
 
 判定口径见 eval/README.md；改判定规则必须同步改 README 并走 PR review。
 """
@@ -39,6 +41,23 @@ TOL_REL = 0.005   # 相对容差 0.5%
 # 关键词刻意不含「超出」「不能」「不建议」——超时/配额类错误会因此被误判成「正确拒答」。
 REFUSE_CODES = {"OUT_OF_SCOPE", "UNSUPPORTED_FIELD", "NO_SUCH_FIELD", "NOT_ANALYZABLE"}
 REFUSE_WORDS = ("无法", "缺少", "不存在", "不支持", "无此字段")
+
+# 测试集映射：file 相对于 eval/，data 相对于仓库根目录。
+# kind=agent 的套件调用 /api/agent/questions，并按 agent_answers 自动回答澄清。
+SUITES = {
+    "questions": {"file": "questions.csv", "data": "data/sample_sales.csv", "kind": "questions"},
+    "clarify": {"file": "clarification.csv", "data": "data/sample_sales.csv", "kind": "clarify"},
+    "sales-rich": {"file": "questions_sales_rich.csv", "data": "data/sales_rich.csv", "kind": "questions"},
+    "sales-edge": {"file": "questions_sales_edge_cases.csv", "data": "data/sales_edge_cases.csv", "kind": "questions"},
+    "sales-volume": {"file": "questions_sales_volume_5000.csv", "data": "data/sales_volume_5000.csv", "kind": "questions"},
+    "time-duration": {"file": "time_questions_duration.csv", "data": "data/time_stats_duration.csv", "kind": "agent"},
+    "time-interval": {"file": "time_questions_interval.csv", "data": "data/time_stats_interval.csv", "kind": "agent"},
+}
+
+
+def split_expected(value):
+    """把 expected_clarifications / expected_message_contains 的管道分隔值拆成列表。"""
+    return [part.strip() for part in str(value or "").split("|") if part.strip()]
 
 
 # ---------------------------------------------------------------- 工具
@@ -193,6 +212,7 @@ def self_test():
 
 def mock_response(item):
     """按标准答案伪造一个合规响应，用于验证比对逻辑本身。"""
+    message = item.get("expected_message_contains", "")
     if "expect_clarify" in item:                      # 澄清集
         if str(item.get("expect_clarify", "")).strip().lower() == "true":
             return {"status": "clarification_required", "question": "请确认口径", "options": ["选项A", "选项B"]}
@@ -201,8 +221,8 @@ def mock_response(item):
         return {"status": "error", "code": "OUT_OF_SCOPE", "message": "无法回答：表中缺少必要字段"}
     if item["expected_type"] == "pairs":
         rows = [[k, v] for k, v in parse_pairs(item["expected_value"]).items()]
-        return {"status": "success", "columns": ["分组", "值"], "rows": rows}
-    return {"status": "success", "columns": ["结果"], "rows": [[item["expected_value"]]]}
+        return {"status": "success", "columns": ["分组", "值"], "rows": rows, "message": message}
+    return {"status": "success", "columns": ["结果"], "rows": [[item["expected_value"]]], "message": message}
 
 
 def http_json(url, payload=None, timeout=60):
@@ -244,6 +264,36 @@ def http_upload(base, path, timeout=120):
         return json.loads(r.read().decode("utf-8"))
 
 
+def agent_query(base, file_id, question, answer_map, timeout=60):
+    """调用 /api/agent/questions，并按服务端要求逐项回答澄清。
+
+    返回 (最终响应, 已询问的澄清项列表, 流程错误说明)。
+    不把本地 answers 直接提交给服务端；只提交当前澄清项的选择。
+    """
+    url = base.rstrip("/") + "/api/agent/questions"
+    resp = http_json(url, {"file_id": file_id, "question": question}, timeout=timeout)
+    asked = []
+    for _ in range(8):
+        if (resp.get("status") or "").lower() != "clarification_required":
+            return resp, asked, ""
+        cid = str(resp.get("id") or "")
+        token = resp.get("clarification_id")
+        session_id = resp.get("session_id")
+        if not cid or not token or not session_id:
+            return resp, asked, "澄清响应缺少 id、clarification_id 或 session_id"
+        asked.append(cid)
+        if cid not in answer_map:
+            return resp, asked, f"未预期或未配置的澄清项：{cid}"
+        payload = {
+            "file_id": file_id,
+            "session_id": session_id,
+            "clarification_id": token,
+            "choice": answer_map[cid],
+        }
+        resp = http_json(url, payload, timeout=timeout)
+    return resp, asked, "澄清轮数超过上限"
+
+
 # ---------------------------------------------------------------- 校验
 
 def check_testset(path):
@@ -276,6 +326,28 @@ def check_testset(path):
         if t == "pairs" and not parse_pairs(r.get("expected_value")):
             problems.append(f"{qid}: expected_value 不是 key:value|... 格式")
         dist[r.get("category", "?")] = dist.get(r.get("category", "?"), 0) + 1
+
+    has_answers = "agent_answers" in rows[0]
+    has_expected = "expected_clarifications" in rows[0]
+    if has_answers != has_expected:
+        problems.append("agent_answers 与 expected_clarifications 必须同时存在")
+    if has_answers and has_expected:
+        for r in rows:
+            qid = r.get("id", "")
+            try:
+                answer_map = json.loads(r.get("agent_answers") or "")
+            except json.JSONDecodeError:
+                problems.append(f"{qid}: agent_answers 不是合法 JSON")
+                continue
+            if not isinstance(answer_map, dict) or any(
+                    not isinstance(k, str) or not k or not isinstance(v, str) or not v
+                    for k, v in answer_map.items()):
+                problems.append(f"{qid}: agent_answers 必须是字符串键值对象")
+                continue
+            expected = split_expected(r.get("expected_clarifications"))
+            if set(answer_map) != set(expected):
+                problems.append(
+                    f"{qid}: agent_answers 的键与 expected_clarifications 不一致")
     return problems, dist
 
 
@@ -328,27 +400,29 @@ def sha1(path):
 
 def main():
     ap = argparse.ArgumentParser(description="DataTalk 评测脚本")
-    ap.add_argument("--suite", choices=["questions", "clarify"], default="questions")
+    ap.add_argument("--suite", choices=list(SUITES), default="questions")
     ap.add_argument("--mode", choices=["mock", "http"], default=None,
                     help="默认：有 --base-url 则 http，否则 mock")
     ap.add_argument("--mock", action="store_true", help="等价于 --mode mock")
     ap.add_argument("--base-url", default=None,
                     help="后端地址；有则 http，否则 mock")
-    ap.add_argument("--data", default=os.path.join(REPO, "data", "sample_sales.csv"))
+    ap.add_argument("--data", default=None,
+                    help="数据文件路径；默认由 --suite 决定")
     ap.add_argument("--file", default=None, help="测试集路径，默认取 eval/ 下对应文件")
     ap.add_argument("--limit", type=int, default=0, help="只跑前 N 题，用于简易测试")
     ap.add_argument("--timeout", type=int, default=60)
     ap.add_argument("--check", action="store_true")
     args = ap.parse_args()
 
-    suite_file = args.file or os.path.join(
-        HERE, "questions.csv" if args.suite == "questions" else "clarification.csv")
+    suite_conf = SUITES[args.suite]
+    suite_file = args.file or os.path.join(HERE, suite_conf["file"])
+    data_file = args.data or os.path.join(REPO, suite_conf["data"])
 
-    if args.suite == "questions":
-        problems, dist = check_testset(suite_file)
-    else:
+    if suite_conf["kind"] == "clarify":
         problems, dist = check_clarify(suite_file)
-    if args.check or args.suite == "clarify":
+    else:
+        problems, dist = check_testset(suite_file)
+    if args.check or suite_conf["kind"] == "clarify":
         if problems:
             print("测试集校验失败：")
             for p in problems:
@@ -380,9 +454,10 @@ def main():
         "time": time.strftime("%Y-%m-%d %H:%M:%S"),
         "mode": mode,
         "suite": args.suite,
+        "api": "agent" if suite_conf["kind"] == "agent" else "questions",
         "commit": git_commit(),
         "base_url": args.base_url if mode == "http" else None,
-        "data_sha1": sha1(args.data) if os.path.exists(args.data) else None,
+        "data_sha1": sha1(data_file) if os.path.exists(data_file) else None,
         "model": os.environ.get("DATATALK_MODEL", "(未设置)"),
         "python": platform.python_version(),
         "platform": platform.platform(),
@@ -392,26 +467,44 @@ def main():
 
     file_id = None
     if mode == "http":
-        up = http_upload(args.base_url, args.data, timeout=args.timeout)
+        up = http_upload(args.base_url, data_file, timeout=args.timeout)
         file_id = up.get("file_id") or up.get("id")
         if not file_id:
             print("上传失败：" + json.dumps(up, ensure_ascii=False))
             return 2
 
+    kind = suite_conf["kind"]
     passed = 0
     for it in items:
         t0 = time.time()
+        asked = []
+        flow_error = ""
         if mode == "mock":
             resp = mock_response(it)
+            if kind == "agent":
+                asked = split_expected(it.get("expected_clarifications"))
         else:
-            payload = {"file_id": file_id, "question": it["question"]}
-            try:
-                resp = http_json(args.base_url.rstrip("/") + "/api/questions", payload, timeout=args.timeout)
-            except Exception as ex:                       # 网络/超时不当作通过
-                resp = {"status": "error", "message": f"请求失败：{ex}"}
+            if kind == "agent":
+                try:
+                    answer_map = json.loads(it.get("agent_answers") or "{}")
+                except json.JSONDecodeError:
+                    answer_map = {}
+                if not isinstance(answer_map, dict):
+                    answer_map = {}
+                try:
+                    resp, asked, flow_error = agent_query(
+                        args.base_url, file_id, it["question"], answer_map, timeout=args.timeout)
+                except Exception as ex:
+                    resp = {"status": "error", "message": f"请求失败：{ex}"}
+            else:
+                payload = {"file_id": file_id, "question": it["question"]}
+                try:
+                    resp = http_json(args.base_url.rstrip("/") + "/api/questions", payload, timeout=args.timeout)
+                except Exception as ex:                       # 网络/超时不当作通过
+                    resp = {"status": "error", "message": f"请求失败：{ex}"}
         dt = round((time.time() - t0) * 1000)
 
-        if args.suite == "clarify":
+        if kind == "clarify":
             expect = (it.get("expect_clarify", "").strip().lower() == "true")
             got = (resp.get("status", "").lower() == "clarification_required")
             ok = (got == expect)
@@ -419,9 +512,25 @@ def main():
             judged_by = "status"
         else:
             ok, note, judged_by = judge(it, resp)
+            if kind == "agent":
+                if flow_error:
+                    ok, note, judged_by = False, flow_error, "agent"
+                elif "expected_clarifications" in it:
+                    expected = split_expected(it.get("expected_clarifications"))
+                    if len(asked) != len(expected) or set(asked) != set(expected):
+                        ok = False
+                        note = f"澄清项不符：期望 {expected or '无'}，实际 {asked or '无'}"
+                        judged_by = "agent"
+                if ok:
+                    missing = [frag for frag in split_expected(it.get("expected_message_contains"))
+                               if frag not in str(resp.get("message") or "")]
+                    if missing:
+                        ok = False
+                        note = "提示信息缺少：" + "、".join(missing)
+                        judged_by = "agent"
         passed += 1 if ok else 0
 
-        run["results"].append({
+        entry = {
             "id": it["id"],
             "question": it["question"],
             "expected": it.get("expected_value", ""),
@@ -433,7 +542,12 @@ def main():
             "status": resp.get("status"),
             "code": resp.get("code", ""),
             "sql": resp.get("sql", ""),
-        })
+        }
+        if kind == "agent":
+            entry["clarifications"] = asked
+            if flow_error:
+                entry["flow_error"] = flow_error
+        run["results"].append(entry)
         print(f"[{'PASS' if ok else 'FAIL'}] {it['id']} {it['question'][:28]}  {note}")
 
     run["passed"] = passed
@@ -450,7 +564,7 @@ def main():
 
     lines = [f"# {args.suite} 评测结果（{tag}）", "",
              f"- 时间：{run['time']}　提交：`{run['commit']}`　模式：{mode}",
-             f"- 数据：`{os.path.basename(args.data)}`（sha1 {run['data_sha1']}）",
+             f"- 数据：`{os.path.basename(data_file)}`（sha1 {run['data_sha1']}）",
              f"- 通过：{passed}/{len(items)}（{run['accuracy'] * 100:.1f}%）"]
     if run["refuse_by_keyword"]:
         lines.append(f"- 拒答按关键词兜底：{run['refuse_by_keyword']} 题（说明后端还没给错误码，见 docs/api-draft.md）")
