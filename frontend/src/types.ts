@@ -9,8 +9,12 @@ export interface FileInfo {
   file_id: string;
   filename: string;
   row_count: number;
+  size_bytes?: number;
   columns: ColumnInfo[];
   warnings: string[];
+  format?: 'csv' | 'xlsx';
+  sheet?: string;
+  sheets?: string[];
 }
 
 export type ErrorCode =
@@ -57,6 +61,26 @@ export interface ClarificationResponse {
 
 export type CellValue = string | number | boolean | null;
 
+export type ChartKind = 'bar' | 'horizontalBar' | 'line' | 'difference';
+
+export interface ChartSeriesData {
+  name: string;
+  values: (number | null)[];
+}
+
+export interface ChartResultHint {
+  kind: ChartKind;
+  available?: ChartKind[];
+  x_axis_name?: string;
+  categories: string[];
+  series: ChartSeriesData[];
+  difference?: ChartSeriesData;
+  note?: string;
+  sort_basis?: string;
+  top_n?: number;
+  total_rows?: number;
+}
+
 export interface QuerySuccessResponse {
   status: 'success';
   sql: string;
@@ -67,7 +91,11 @@ export interface QuerySuccessResponse {
   clarifications?: Record<string, string>;
   generation_attempts?: number;
   filters?: string[];
-  chart_type?: 'bar' | 'line' | 'table' | null;
+  chart_type?: ChartKind | 'table' | null;
+  chart?: ChartResultHint | null;
+  summary?: string;
+  chart_columns?: string[];
+  chart_rows?: CellValue[][];
   session_id?: string;
   unit?: string;
   plan?: AgentPlan;
@@ -134,7 +162,7 @@ export type ChatItem =
       timestamp: string;
     };
 
-export type ActiveTab = 'upload' | 'overview' | 'chat' | 'history' | 'forecast';
+export type ActiveTab = 'upload' | 'overview' | 'chat' | 'history';
 
 export interface SqlDrawerPayload {
   question: string;

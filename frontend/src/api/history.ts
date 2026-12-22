@@ -44,7 +44,10 @@ export const listHistory = () => request<{ sessions: HistorySummary[] }>('/api/s
 export const getHistory = (id: string) => request<HistorySession>(`/api/sessions/${encodeURIComponent(id)}`);
 export const createHistory = (fileId: string) => request<HistorySession>('/api/sessions', 'POST', { file_id: fileId });
 export const attachHistoryFile = (id: string, fileId: string) => request<HistorySession>(`/api/sessions/${encodeURIComponent(id)}/files`, 'POST', { file_id: fileId });
-export async function askHistory(id: string, body: { question?: string; clarification_id?: string; choice?: string }): Promise<QuestionApiResponse> {
+export async function askHistory(
+  id: string,
+  body: { question?: string; clarification_id?: string; choice?: string; file_id?: string; file_ids?: string[] },
+): Promise<QuestionApiResponse> {
   const result = await request<QuestionApiResponse>(`/api/sessions/${encodeURIComponent(id)}/questions`, 'POST', body);
   return result.ok ? result.data : result.error;
 }

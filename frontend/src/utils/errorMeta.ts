@@ -85,7 +85,7 @@ const ERROR_META_MAP: Record<ErrorCode, ErrorBehavior> = {
     isRefuse: false,
     retryable: false,
     guidance:
-      '单进程服务重启、替换新文件或超过 15 分钟都会使旧文件 ID 或澄清标识失效。如果是文件失效请重新上传 CSV，如果是澄清过期请重新发起提问。',
+      '单进程服务重启、替换新文件或超过 15 分钟都会使旧文件 ID 或澄清标识失效。如果是文件失效请重新上传 CSV / Excel，如果是澄清过期请重新发起提问。',
     suggestReupload: true,
   },
   POLICY_DENIED: {
@@ -149,7 +149,7 @@ export function getErrorBehavior(code: string | undefined, httpStatus?: number):
         ...base,
         title: '当前数据文件已失效，请重新上传',
         guidance:
-          '后端为单进程内存存储，服务重启或上传新文件后旧 file_id 会立即失效。请返回“上传数据”重新上传 CSV 文件。',
+          '后端为单进程内存存储，服务重启或上传新文件后旧 file_id 会立即失效。请返回“上传数据”重新上传 CSV / Excel 文件。',
         suggestReupload: true,
       };
     }

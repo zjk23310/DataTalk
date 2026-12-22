@@ -1,0 +1,71 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { QuerySuccessResponse } from '../types';
+import { ResultCard } from './ResultCard';
+
+vi.mock('./ChartPanel', () => ({
+  ChartPanel: ({ kind }: { kind: string }) => <div data-testid="chart-kind">{kind}</div>,
+}));
+
+let container: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.resetAllMocks();
+});
+
+const data: QuerySuccessResponse = {
+  status: 'success',
+  sql: '',
+  columns: ['应用', '第一份（小时）', '第二份（小时）', '第二份减第一份（小时）'],
+  rows: [['A', 2, 3, 1], ['B', 1, 0, -1]],
+  source: 'first.xlsx、second.xlsx',
+  message: '请核对口径。',
+  chart_type: 'difference',
+  chart: {
+    kind: 'difference',
+    available: ['difference', 'horizontalBar'],
+    x_axis_name: '应用',
+    categories: ['A', 'B'],
+    series: [
+      { name: '第一份（小时）', values: [2, 1] },
+      { name: '第二份（小时）', values: [3, 0] },
+    ],
+    difference: { name: '第二份减第一份（小时）', values: [1, -1] },
+    note: '按绝对变化展示前 2 项，完整结果见数据表。',
+  },
+};
+
+describe('ResultCard chart semantics', () => {
+  it('uses the recommended chart tab and switches to the requested semantic view', () => {
+    act(() => {
+      root.render(
+        <ResultCard originalQuestion="比较" data={data} confirmedSteps={[]} onOpenSql={() => {}} />,
+      );
+    });
+    const tabs = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    expect(tabs.map((tab) => tab.textContent?.trim())).toEqual([
+      '差值图',
+      '横向柱状图',
+      '数据表',
+    ]);
+    expect(container.querySelector('[data-testid="chart-kind"]')?.textContent).toBe('difference');
+    expect(container.textContent).toContain('完整结果见数据表');
+
+    const horizontal = tabs.find((tab) => tab.textContent?.includes('横向柱状图'));
+    expect(horizontal).toBeDefined();
+    act(() => horizontal!.click());
+    expect(container.querySelector('[data-testid="chart-kind"]')?.textContent).toBe('horizontalBar');
+  });
+});

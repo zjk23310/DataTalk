@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildCsvContent,
+  chartSpecFromHint,
   extractFiltersFromSql,
   formatCellValue,
   inferChartSpec,
@@ -126,5 +127,50 @@ describe('chartUtils', () => {
     expect(tokens.some((t) => t.type === 'function' && t.text === 'UNNEST')).toBe(true);
     expect(tokens.some((t) => t.type === 'function' && t.text === 'RANGE')).toBe(true);
     expect(tokens.some((t) => t.type === 'function' && t.text === 'EPOCH')).toBe(true);
+  });
+
+  it('recommends horizontal bars for many categories', () => {
+    const rows = Array.from({ length: 12 }, (_, index) => [`分类名称-${index}`, index + 1]);
+    const spec = inferChartSpec(['商品类别', '销售额'], rows);
+    expect(spec?.recommended).toBe('horizontalBar');
+    expect(spec?.available[0]).toBe('horizontalBar');
+  });
+
+  it('honors an explicit horizontal bar hint for file comparisons', () => {
+    const spec = inferChartSpec(
+      ['文件', '记录数'],
+      [['第1份：first.xlsx', 2], ['第2份：second.xlsx', 2]],
+      'horizontalBar',
+    );
+    expect(spec?.recommended).toBe('horizontalBar');
+    expect(spec?.available[0]).toBe('horizontalBar');
+  });
+
+  it('keeps at most four numeric series and reports the cap', () => {
+    const spec = inferChartSpec(
+      ['分类', '一', '二', '三', '四', '五'],
+      [['A', 1, 2, 3, 4, 5], ['B', 2, 3, 4, 5, 6]],
+    );
+    expect(spec?.series).toHaveLength(4);
+    expect(spec?.note).toContain('前 4 个数值列');
+  });
+
+  it('uses backend comparison semantics for a difference chart', () => {
+    const spec = chartSpecFromHint({
+      kind: 'difference',
+      available: ['difference', 'horizontalBar'],
+      x_axis_name: '应用',
+      categories: ['A', 'B'],
+      series: [
+        { name: '第一份（小时）', values: [2, 1] },
+        { name: '第二份（小时）', values: [3, 0] },
+      ],
+      difference: { name: '第二份减第一份（小时）', values: [1, -1] },
+      note: '按绝对变化展示前 2 项，完整结果见数据表。',
+    });
+    expect(spec?.recommended).toBe('difference');
+    expect(spec?.available).toEqual(['difference', 'horizontalBar']);
+    expect(spec?.difference?.values).toEqual([1, -1]);
+    expect(spec?.note).toContain('完整结果见数据表');
   });
 });

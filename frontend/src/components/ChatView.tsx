@@ -5,10 +5,10 @@ import {
   Loader2,
   MessageSquare,
   Send,
-  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
+import type { HistoryFile } from '../api/history';
 import type { ChatItem, FileInfo, QuestionMode, SqlDrawerPayload } from '../types';
 import { getAgentExampleQuestions } from '../utils/agent';
 import { EXAMPLE_QUESTIONS } from '../utils/errorMeta';
@@ -17,7 +17,6 @@ import { ErrorCard } from './ErrorCard';
 import { ResultCard } from './ResultCard';
 
 interface ChatViewProps {
-  demoMode: boolean;
   currentFile: FileInfo | null;
   items: ChatItem[];
   busy: boolean;
@@ -25,9 +24,11 @@ interface ChatViewProps {
   questionMode: QuestionMode;
   fileUnavailable: string | null;
   classicUnavailable: boolean;
-  secondFile: string | null;
+  files: HistoryFile[];
+  selectedFileId: string;
+  onSelectFile: (fileId: string) => void;
   attachError: string | null;
-  onAttachFile: (file: File) => Promise<void>;
+  onAttachFile: (files: File[]) => Promise<void>;
   onModeChange: (mode: QuestionMode) => void;
   onSendQuestion: (question: string) => void;
   onConfirmClarification: (
@@ -40,17 +41,7 @@ interface ChatViewProps {
   onClearChat: () => void;
   onOpenSql: (payload: SqlDrawerPayload) => void;
   onNavigate: (tab: 'upload' | 'overview') => void;
-  onLoadDemoSample: () => Promise<void>;
-  onLoadDemoTimeSample: () => Promise<void>;
 }
-
-const DEMO_EDGE_QUESTIONS = [
-  { label: '范围外拒答', text: '预测明年 1 月的销售额是多少？' },
-  { label: '缺字段拒答', text: '各商品类别的利润率是多少？' },
-  { label: '类型不支持', text: '商品名称的平均值是多少？' },
-  { label: '空结果态', text: '2025年华西区已完成订单的销售额是多少？' },
-  { label: '安全拦截态', text: 'DROP TABLE sales' },
-];
 
 function LoadingCard({
   question,
@@ -97,7 +88,6 @@ function LoadingCard({
 }
 
 export function ChatView({
-  demoMode,
   currentFile,
   items,
   busy,
@@ -105,7 +95,9 @@ export function ChatView({
   questionMode,
   fileUnavailable,
   classicUnavailable,
-  secondFile,
+  files,
+  selectedFileId,
+  onSelectFile,
   attachError,
   onAttachFile,
   onModeChange,
@@ -115,13 +107,11 @@ export function ChatView({
   onClearChat,
   onOpenSql,
   onNavigate,
-  onLoadDemoSample,
-  onLoadDemoTimeSample,
 }: ChatViewProps) {
   const [input, setInput] = useState('');
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const secondFileRef = useRef<HTMLInputElement | null>(null);
+  const attachInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -135,10 +125,9 @@ export function ChatView({
         </div>
         <div className="card empty-state-card">
           <MessageSquare size={40} className="empty-icon" />
-          <h2>请先上传 CSV 数据后再提问</h2>
+          <h2>请先上传 CSV / Excel 数据后再提问</h2>
           <p className="small-text">
-            对话分析基于你当前上传的单张数据表执行。完成上传后即可用中文提问并获得可核对的结果与
-            SQL。
+            对话分析基于你当前上传的数据表执行。完成上传后即可用中文提问并获得可核对的结果与 SQL。
           </p>
           <div className="empty-state-actions">
             <button
@@ -146,34 +135,17 @@ export function ChatView({
               className="btn btn-primary"
               onClick={() => onNavigate('upload')}
             >
-              <Upload size={16} /> 前往上传 CSV
+              <Upload size={16} /> 前往上传数据
             </button>
-            {demoMode && (
-              <>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => void onLoadDemoSample()}
-                >
-                  <Sparkles size={16} /> 载入销售样例
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => void onLoadDemoTimeSample()}
-                >
-                  <Sparkles size={16} /> 载入时间样例
-                </button>
-              </>
-            )}
           </div>
         </div>
       </div>
     );
   }
 
+  const activeFile = files.find((file) => file.file_id === selectedFileId) ?? currentFile;
   const examples =
-    questionMode === 'agent' ? getAgentExampleQuestions(currentFile.columns) : EXAMPLE_QUESTIONS;
+    questionMode === 'agent' ? getAgentExampleQuestions(activeFile.columns) : EXAMPLE_QUESTIONS;
   const modeLocked = busy || hasPendingClarification;
 
   const handleSubmit = (e?: React.FormEvent) => {
@@ -196,10 +168,10 @@ export function ChatView({
       <div className="chat-topbar">
         <div className="chat-dataset-pill">
           <FileSpreadsheet size={16} className="icon-blue" />
-          <strong>{currentFile.filename}</strong>
+          <strong>{activeFile.filename}</strong>
           <span className="muted-sep">·</span>
           <span>
-            {currentFile.row_count.toLocaleString('zh-CN')} 行 / {currentFile.columns.length} 列
+            {activeFile.row_count.toLocaleString('zh-CN')} 行 / {activeFile.columns.length} 列
           </span>
           <button
             type="button"
@@ -235,26 +207,6 @@ export function ChatView({
               经典 SQL 问答
             </button>
           </div>
-          {demoMode && (
-            <>
-              <button
-                type="button"
-                className="btn btn-outline-blue btn-sm"
-                disabled={busy}
-                onClick={() => void onLoadDemoSample()}
-              >
-                <Sparkles size={14} /> 载入销售样例
-              </button>
-              <button
-                type="button"
-                className="btn btn-outline-blue btn-sm"
-                disabled={busy}
-                onClick={() => void onLoadDemoTimeSample()}
-              >
-                <Sparkles size={14} /> 载入时间样例
-              </button>
-            </>
-          )}
           <button
             type="button"
             className="btn btn-ghost btn-sm"
@@ -276,25 +228,86 @@ export function ChatView({
       </div>
 
       <div className="chat-scroll">
-        <div className="card">
-          <input ref={secondFileRef} type="file" accept=".csv,text/csv" className="sr-only" onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void onAttachFile(file); }} />
-          {secondFile ? <span>第二份 CSV：{secondFile}</span> : <button type="button" className="btn btn-secondary" disabled={busy || Boolean(fileUnavailable)} onClick={() => secondFileRef.current?.click()}>添加第二份 CSV</button>}
-          <p className="small-text">双表可分别统计记录数或同名数值列合计；请确认单位和统计口径一致。</p>
+        <div className="card dataset-attach-card">
+          <input
+            ref={attachInputRef}
+            type="file"
+            multiple
+            accept=".csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            className="sr-only"
+            onChange={(e) => {
+              const files = e.target.files ? Array.from(e.target.files) : [];
+              e.target.value = '';
+              if (files.length) void onAttachFile(files);
+            }}
+          />
+          <div className="dataset-attach-head">
+            <span className="section-label">当前会话数据表（{files.length} / 20）</span>
+            <div className="dataset-attach-actions">
+              {files.length > 1 && (
+                <button
+                  type="button"
+                  className="btn btn-outline-blue btn-sm"
+                  disabled={busy || hasPendingClarification || Boolean(fileUnavailable)}
+                  onClick={() => onSendQuestion('比较所有数据表')}
+                >
+                  比较全部数据表
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={busy || Boolean(fileUnavailable) || files.length >= 20}
+                onClick={() => attachInputRef.current?.click()}
+              >
+                <Upload size={14} /> 添加数据表
+              </button>
+            </div>
+          </div>
+          <div className="dataset-file-list">
+            {files.map((file) => (
+              <button
+                type="button"
+                key={file.file_id}
+                className={
+                  file.file_id === selectedFileId
+                    ? 'dataset-file-chip dataset-file-chip-active'
+                    : 'dataset-file-chip'
+                }
+                title={`选择 ${file.filename} 作为分析对象`}
+                disabled={busy || !file.available}
+                onClick={() => onSelectFile(file.file_id)}
+              >
+                <FileSpreadsheet
+                  size={14}
+                  className={file.file_id === selectedFileId ? 'icon-blue' : 'icon-muted'}
+                />
+                <span>{file.filename}</span>
+                {file.file_id === selectedFileId && <span className="muted-tag">当前分析</span>}
+                {!file.available && <span className="muted-tag">不可用</span>}
+              </button>
+            ))}
+          </div>
+          <p className="small-text">
+            点击文件名切换当前分析对象；也可比较全部数据表。支持 CSV 与 Excel (.xlsx)，单次上传不超过 100 MB；
+            单个会话累计不超过 100 MB，最多 20 个数据表。多表支持记录数、同名数值列合计，以及指定格式的按应用时长比较；
+            请确认字段、单位和统计范围一致。
+          </p>
           {attachError && <div className="banner banner-danger" role="alert">{attachError}</div>}
         </div>
         {fileUnavailable && <div className="banner banner-warning" role="alert">{fileUnavailable} 历史结果仍可查看。</div>}
         {questionMode === 'classic' && <p className="small-text">经典 SQL 问答不会保存到历史会话。</p>}
         {items.length === 0 ? (
           <div className="chat-welcome">
-            <h2>用中文向 {currentFile.filename} 提问</h2>
+            <h2>用中文向 {activeFile.filename} 提问</h2>
             <p className="small-text">
               {questionMode === 'agent'
-                ? '支持单表筛选、汇总、排序、数量限制和时间差分析；系统会先生成工具计划，缺少计算口径时先请你确认，再执行并返回结果与 SQL。'
+                ? '可在上方切换当前分析的数据表，支持筛选、汇总、排序、数量限制和时间差分析；多表可点击“比较全部数据表”或在提问中写出文件名。系统会先生成工具计划，缺少计算口径时先请你确认，再执行并返回结果与 SQL。'
                 : '支持汇总、筛选、分组、排序与月度趋势；遇“销量”或订单范围不明确时，系统会先弹出候选口径请你确认。'}
             </p>
 
             <div className="starter-section">
-              <div className="section-label">推荐演示问题（点击直接提问）</div>
+              <div className="section-label">推荐问题（点击直接提问）</div>
               <div className="starter-grid">
                 {examples.map((q) => (
                   <button
@@ -310,24 +323,6 @@ export function ChatView({
               </div>
             </div>
 
-            {demoMode && questionMode === 'classic' && (
-              <div className="starter-section" style={{ marginTop: 22 }}>
-                <div className="section-label">异常态与边界演示（演示模式快捷入口）</div>
-                <div className="quick-chip-row">
-                  {DEMO_EDGE_QUESTIONS.map((item) => (
-                    <button
-                      key={item.label}
-                      type="button"
-                      className="quick-chip quick-chip-edge"
-                      disabled={busy}
-                      onClick={() => onSendQuestion(item.text)}
-                    >
-                      <strong>{item.label}</strong>：{item.text}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
         ) : (
           <div className="chat-timeline">
@@ -406,25 +401,6 @@ export function ChatView({
       </div>
 
       <form className="chat-composer" onSubmit={handleSubmit}>
-        {demoMode && questionMode === 'classic' && items.length > 0 && !hasPendingClarification && (
-          <div className="demo-quick-bar">
-            <span className="demo-quick-label">边界演示：</span>
-            <div className="demo-quick-chips">
-              {DEMO_EDGE_QUESTIONS.map((item) => (
-                <button
-                  key={item.label}
-                  type="button"
-                  className="demo-quick-chip"
-                  disabled={busy}
-                  onClick={() => onSendQuestion(item.text)}
-                  title={item.text}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
         {hasPendingClarification && (
           <div className="composer-lock-hint">
             请先在上方澄清卡片中选择分析口径（或点击取消），再发起新提问。

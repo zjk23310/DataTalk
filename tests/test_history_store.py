@@ -162,11 +162,8 @@ def test_attach_limits_and_primary_protection(tmp_path):
     sales_data = parse_csv("sample_sales.csv", SAMPLE)
     store.save_upload("file-3", sales_data.metadata("file-3"), SAMPLE)
     store.attach_file(session_id, "file-2")
-
-    with pytest.raises(DataError) as err:
-        store.attach_file(session_id, "file-3")
-    assert err.value.http_status == 409
-    assert "最多" in err.value.message
+    attached = store.attach_file(session_id, "file-3")
+    assert [item["file_id"] for item in attached["files"]] == ["file-1", "file-2", "file-3"]
 
     with pytest.raises(DataError) as err:
         store.attach_file(session_id, "file-2")
@@ -180,7 +177,7 @@ def test_attach_limits_and_primary_protection(tmp_path):
     with pytest.raises(DataError) as err:
         store.detach_file(session_id, "file-1")
     assert err.value.http_status == 409
-    assert "第一份 CSV" in err.value.message
+    assert "第一份数据表" in err.value.message
 
     with pytest.raises(DataError) as err:
         store.detach_file(session_id, "missing-file")

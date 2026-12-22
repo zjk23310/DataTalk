@@ -1,11 +1,8 @@
-import type { CellValue } from '../types';
+import type { CellValue, ChartKind, ChartResultHint, ChartSeriesData } from '../types';
 
-export type ChartKind = 'bar' | 'line';
+export type { ChartKind } from '../types';
 
-export interface ChartSeries {
-  name: string;
-  values: (number | null)[];
-}
+export type ChartSeries = ChartSeriesData;
 
 export interface ChartSpec {
   recommended: ChartKind;
@@ -13,6 +10,8 @@ export interface ChartSpec {
   xAxisName: string;
   categories: string[];
   series: ChartSeries[];
+  difference?: ChartSeries;
+  note?: string;
 }
 
 export interface KpiSummary {
@@ -91,13 +90,14 @@ function looksLikeTimeDimension(colName: string, values: CellValue[]): boolean {
 export function inferChartSpec(
   columns: string[],
   rows: CellValue[][],
-  hintChartType?: 'bar' | 'line' | 'table' | null,
+  hintChartType?: ChartKind | 'table' | null,
   valueShape = false,
+  allowSingle = false,
 ): ChartSpec | null {
-  if (hintChartType === 'table') {
+  if (hintChartType === 'table' || hintChartType === 'difference') {
     return null;
   }
-  if (columns.length < 2 || rows.length < 2 || rows.length > 50) {
+  if (columns.length < 2 || rows.length < (allowSingle ? 1 : 2) || rows.length > 50) {
     return null;
   }
 
@@ -124,15 +124,19 @@ export function inferChartSpec(
         .join(' · '),
     );
     const singleTime = dimensionMeta.length === 1 && dimensionMeta[0].isTime;
-    const recommended: ChartKind =
-      hintChartType === 'line' || hintChartType === 'bar'
-        ? hintChartType
-        : singleTime
-          ? 'line'
-          : 'bar';
+    const baseAvailable: ChartKind[] = singleTime ? ['line', 'bar'] : ['bar', 'horizontalBar'];
+    const baseRecommended: ChartKind = singleTime
+      ? 'line'
+      : categories.length > 8 || categories.some((label) => label.length > 20)
+        ? 'horizontalBar'
+        : 'bar';
+    const recommended = hintChartType && baseAvailable.includes(hintChartType)
+      ? hintChartType
+      : baseRecommended;
+    const available = [recommended, ...baseAvailable.filter((kind) => kind !== recommended)];
     return {
       recommended,
-      available: ['bar', 'line'],
+      available,
       xAxisName: columns.slice(0, valueIdx).join(' · '),
       categories,
       series: [
@@ -156,7 +160,7 @@ export function inferChartSpec(
     return null;
   }
 
-  // Cap series to 4 to keep charts legible
+  // Cap series to 4 to keep charts legible, but tell the user about the cap.
   const chosenMetrics = numericIndices.slice(0, 4);
   const rawXValues = rows.map((row) => row[0]);
   const isTime = looksLikeTimeDimension(columns[0], rawXValues);
@@ -169,19 +173,59 @@ export function inferChartSpec(
     values: rows.map((row) => toNumericValue(row[idx])),
   }));
 
-  const recommended: ChartKind =
-    hintChartType === 'line' || hintChartType === 'bar'
-      ? hintChartType
-      : isTime
-        ? 'line'
-        : 'bar';
+  const baseAvailable: ChartKind[] = isTime ? ['line', 'bar'] : ['bar', 'horizontalBar'];
+  const baseRecommended: ChartKind = isTime
+    ? 'line'
+    : categories.length > 8 || categories.some((label) => label.length > 20)
+      ? 'horizontalBar'
+      : 'bar';
+  const recommended = hintChartType && baseAvailable.includes(hintChartType)
+    ? hintChartType
+    : baseRecommended;
+  const available = [recommended, ...baseAvailable.filter((kind) => kind !== recommended)];
+  const note = numericIndices.length > 4
+    ? '图表仅展示前 4 个数值列，完整结果见数据表。'
+    : undefined;
 
   return {
     recommended,
-    available: ['bar', 'line'],
+    available,
     xAxisName: columns[0],
     categories,
     series,
+    ...(note ? { note } : {}),
+  };
+}
+
+export function chartSpecFromHint(hint?: ChartResultHint | null): ChartSpec | null {
+  if (!hint || !Array.isArray(hint.categories) || hint.categories.length === 0) {
+    return null;
+  }
+  if (!Array.isArray(hint.series) || hint.series.length === 0) {
+    return null;
+  }
+  if (hint.kind === 'difference' && !hint.difference) {
+    return null;
+  }
+  const available: ChartKind[] = hint.available?.length ? [...hint.available] : [hint.kind];
+  if (available.length === 0) {
+    available.push(hint.kind);
+  }
+  const recommended = available.includes(hint.kind) ? hint.kind : available[0];
+  const normalized = [recommended, ...available.filter((kind) => kind !== recommended)];
+  const values = (series: ChartSeriesData) => series.values.map((value) =>
+    typeof value === 'number' && Number.isFinite(value) ? value : null,
+  );
+  return {
+    recommended,
+    available: normalized,
+    xAxisName: hint.x_axis_name ?? '',
+    categories: hint.categories.map((category) => String(category)),
+    series: hint.series.map((series) => ({ name: series.name, values: values(series) })),
+    difference: hint.difference
+      ? { name: hint.difference.name, values: values(hint.difference) }
+      : undefined,
+    note: hint.note,
   };
 }
 

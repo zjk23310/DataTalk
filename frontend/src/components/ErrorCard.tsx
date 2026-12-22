@@ -110,7 +110,7 @@ export function ErrorCard({
         )}
         {behavior.suggestReupload && (
           <button type="button" className="btn btn-primary btn-sm" onClick={onGoUpload}>
-            <Upload size={14} /> 前往重新上传 CSV
+            <Upload size={14} /> 前往重新上传数据
           </button>
         )}
         {behavior.showColumns && (

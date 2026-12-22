@@ -3,19 +3,18 @@
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from .agent_api import router as agent_router
-from .data_service import upload_csv
+from .data_service import upload_file as upload_data_file
 from .errors import DataError
-from .forecast_api import router as forecast_router
 from .history import get_store
 from .ingestion import MAX_FILE_BYTES, TOO_LARGE
 from .question_api import router as question_router
@@ -36,7 +35,6 @@ app.add_middleware(
 app.include_router(question_router)
 app.include_router(agent_router)
 app.include_router(session_router)
-app.include_router(forecast_router)
 MAX_REQUEST_BYTES = MAX_FILE_BYTES + 64 * 1024
 
 
@@ -49,8 +47,12 @@ class FileInfo(BaseModel):
     file_id: str
     filename: str
     row_count: int
+    size_bytes: int = 0
     columns: list[ColumnInfo]
     warnings: list[str]
+    format: Literal["csv", "xlsx"] = "csv"
+    sheet: str | None = None
+    sheets: list[str] = Field(default_factory=list)
 
 
 class UploadError(BaseModel):
@@ -94,15 +96,15 @@ _UPLOAD_BODY = {"requestBody": {"required": True, "content": {
 }}}
 
 
-def _upload_and_persist(filename: str, content: bytes) -> dict:
-    return upload_csv(filename, content, persist=get_store().save_upload)
+def _upload_and_persist(filename: str, content: bytes, sheet: str | None = None) -> dict:
+    return upload_data_file(filename, content, sheet=sheet, persist=get_store().save_upload)
 
 
 @app.post("/api/files", response_model=FileInfo, openapi_extra=_UPLOAD_BODY,
           responses={400: {"model": UploadError}, 413: {"model": UploadError}})
-async def upload_file(request: Request):
-    """上传一个 CSV 并返回当前文件的字段概览。"""
-    invalid = "请使用 multipart/form-data，在 file 字段上传一个 CSV 文件。"
+async def upload_file(request: Request, sheet: str | None = Query(default=None, max_length=128)):
+    """上传一个 CSV 或 Excel (.xlsx) 文件并返回字段概览。"""
+    invalid = "请使用 multipart/form-data，在 file 字段上传一个 CSV 或 Excel (.xlsx) 文件。"
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "multipart/form-data":
         raise DataError("INVALID_ARGUMENT", invalid)
     try:
@@ -122,7 +124,7 @@ async def upload_file(request: Request):
         content = await file.read(MAX_FILE_BYTES + 1)
     finally:
         await form.close()
-    return await run_in_threadpool(_upload_and_persist, file.filename, content)
+    return await run_in_threadpool(_upload_and_persist, file.filename, content, sheet)
 
 
 _FRONTEND_DIST = Path(__file__).resolve().parents[1] / "frontend" / "dist"

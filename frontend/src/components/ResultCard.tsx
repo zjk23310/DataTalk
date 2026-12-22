@@ -17,6 +17,7 @@ import type { ConfirmedStep, QuerySuccessResponse, SqlDrawerPayload } from '../t
 import { extractPlanFilters, formatAgentPlanSteps } from '../utils/agent';
 import {
   buildCsvContent,
+  chartSpecFromHint,
   extractFiltersFromSql,
   formatCellValue,
   inferChartSpec,
@@ -40,6 +41,23 @@ interface ResultCardProps {
 
 type ViewTab = 'table' | ChartKind;
 
+const CHART_LABELS: Record<ChartKind, string> = {
+  bar: '柱状图',
+  horizontalBar: '横向柱状图',
+  line: '折线图',
+  difference: '差值图',
+};
+
+function ChartTabIcon({ kind }: { kind: ChartKind }) {
+  if (kind === 'line') {
+    return <LineChart size={14} />;
+  }
+  if (kind === 'difference') {
+    return <ArrowUpDown size={14} />;
+  }
+  return <BarChart3 size={14} />;
+}
+
 export function ResultCard({
   originalQuestion,
   data,
@@ -47,8 +65,11 @@ export function ResultCard({
   onOpenSql,
 }: ResultCardProps) {
   const chartSpec = useMemo(
-    () => inferChartSpec(data.columns, data.rows, data.chart_type, Boolean(data.plan)),
-    [data.columns, data.rows, data.chart_type, data.plan],
+    () => (data.chart
+      ? chartSpecFromHint(data.chart)
+      : inferChartSpec(data.chart_columns ?? data.columns, data.chart_rows ?? data.rows,
+        data.chart_type, Boolean(data.plan), Boolean(data.chart_rows))),
+    [data.columns, data.rows, data.chart_columns, data.chart_rows, data.chart_type, data.plan, data.chart],
   );
   const kpi = useMemo(() => inferKpiSummary(data.columns, data.rows), [data.columns, data.rows]);
   const filters = useMemo(() => {
@@ -84,6 +105,10 @@ export function ResultCard({
   );
   const [sortCol, setSortCol] = useState<number | null>(null);
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const visibleView: ViewTab =
+    activeView !== 'table' && (!chartSpec || !chartSpec.available.includes(activeView))
+      ? chartSpec?.recommended ?? 'table'
+      : activeView;
 
   const sortedRows = useMemo(() => {
     if (sortCol === null) {
@@ -165,29 +190,23 @@ export function ResultCard({
         <div className="result-header-actions">
           {chartSpec && !isEmpty && (
             <div className="segmented-control" role="tablist" aria-label="结果展示方式">
+              {chartSpec.available.map((kind) => (
+                <button
+                  key={kind}
+                  type="button"
+                  role="tab"
+                  aria-selected={visibleView === kind}
+                  className={visibleView === kind ? 'seg-btn seg-btn-active' : 'seg-btn'}
+                  onClick={() => setActiveView(kind)}
+                >
+                  <ChartTabIcon kind={kind} /> {CHART_LABELS[kind]}
+                </button>
+              ))}
               <button
                 type="button"
                 role="tab"
-                aria-selected={activeView === 'bar'}
-                className={activeView === 'bar' ? 'seg-btn seg-btn-active' : 'seg-btn'}
-                onClick={() => setActiveView('bar')}
-              >
-                <BarChart3 size={14} /> 柱状图
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeView === 'line'}
-                className={activeView === 'line' ? 'seg-btn seg-btn-active' : 'seg-btn'}
-                onClick={() => setActiveView('line')}
-              >
-                <LineChart size={14} /> 折线图
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeView === 'table'}
-                className={activeView === 'table' ? 'seg-btn seg-btn-active' : 'seg-btn'}
+                aria-selected={visibleView === 'table'}
+                className={visibleView === 'table' ? 'seg-btn seg-btn-active' : 'seg-btn'}
                 onClick={() => setActiveView('table')}
               >
                 <Table2 size={14} /> 数据表
@@ -205,12 +224,13 @@ export function ResultCard({
               <Download size={14} /> 导出 CSV
             </button>
           )}
-          <button type="button" className="btn btn-outline-blue btn-sm" onClick={openDrawer}>
+          {data.sql && <button type="button" className="btn btn-outline-blue btn-sm" onClick={openDrawer}>
             <Code2 size={14} /> 查看 SQL
-          </button>
+          </button>}
         </div>
       </div>
 
+      {data.summary && <p className="result-summary">{data.summary}</p>}
       {!isEmpty && data.message ? (
         <div className="banner banner-warning" style={{ marginBottom: 14 }}>
           <AlertTriangle size={16} />
@@ -242,8 +262,13 @@ export function ResultCard({
                 </div>
               )}
 
-              {chartSpec && activeView !== 'table' ? (
-                <ChartPanel spec={chartSpec} kind={activeView} />
+              {chartSpec && visibleView !== 'table' ? (
+                <>
+                  <ChartPanel spec={chartSpec} kind={visibleView} />
+                  {chartSpec.note && (
+                    <p className="small-text" style={{ margin: '8px 2px 0' }}>{chartSpec.note}</p>
+                  )}
+                </>
               ) : (
                 <div className="table-scroll result-table-wrap">
                   <table className="data-table">
@@ -357,9 +382,9 @@ export function ResultCard({
             )}
           </div>
 
-          <button type="button" className="evidence-sql-link" onClick={openDrawer}>
+          {data.sql ? <button type="button" className="evidence-sql-link" onClick={openDrawer}>
             <Code2 size={14} /> 展开只读 SQL 抽屉 →
-          </button>
+          </button> : <span className="evidence-value">计算方式：本地按所选字段累计 Duration；本次未使用 SQL。</span>}
         </aside>
       </div>
     </div>

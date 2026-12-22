@@ -9,7 +9,6 @@ from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 
 from .agent_executor import execute_plan
-from .agent_forecast import KIND as FORECAST_KIND, is_forecast_question, next_forecast_step
 from .agent_planner import PlanValidationError, plan_analysis
 from .config import load_config
 from .data_service import get_schema
@@ -122,12 +121,6 @@ def _handle(request: AgentQuestionRequest) -> dict:
     schema = get_schema(request.file_id)
     if request.clarification_id:
         state, answers = _resume(request)
-        if state.pending_plan.get("kind") == FORECAST_KIND:
-            result = next_forecast_step(request.file_id, schema, answers)
-            if result["status"] == "clarification_required":
-                token = _save(request.file_id, state.session_id, state.question, answers, result)
-                return _clarification_response(result, state.session_id, token)
-            return {**result, "session_id": state.session_id}
         result = _configured_plan(
             state.question, schema, confirmed=answers, pending_plan=state.pending_plan,
         )
@@ -142,10 +135,6 @@ def _handle(request: AgentQuestionRequest) -> dict:
         raise DataError("INVALID_ARGUMENT", "请输入问题，或提供有效的澄清标识和选项。")
     question = request.question.strip()
     session_id = request.session_id or uuid4().hex
-    if is_forecast_question(question):
-        result = next_forecast_step(request.file_id, schema, {})
-        token = _save(request.file_id, session_id, question, {}, result)
-        return _clarification_response(result, session_id, token)
     result = _configured_plan(question, schema)
     if result["status"] == "clarification_required":
         token = _save(request.file_id, session_id, question, {}, result)
