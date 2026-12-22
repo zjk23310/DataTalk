@@ -49,6 +49,7 @@ class FileInfo(BaseModel):
     file_id: str
     filename: str
     row_count: int
+    size_bytes: int = 0
     columns: list[ColumnInfo]
     warnings: list[str]
 

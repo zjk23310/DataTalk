@@ -33,3 +33,6 @@ uploads/
 .idea/
 .DS_Store
 Thumbs.db
+
+#prompt
+/prompt/

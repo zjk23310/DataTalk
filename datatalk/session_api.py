@@ -12,9 +12,10 @@ from .agent_planner import PlanValidationError, plan_analysis
 from .config import load_config
 from .data_service import activate_file, get_schema
 from .errors import DataError
-from .history import CLARIFICATION_TTL_SECONDS, get_store
-from .session_boundary import two_file_question_issue
-from .two_file_comparison import execute_comparison, prepare_comparison
+from .history import CLARIFICATION_TTL_SECONDS, file_position_label, get_store
+from .session_boundary import resolve_question_targets
+from .two_file_comparison import (execute_comparison, prepare_comparison,
+                                  prepare_application_duration, execute_application_duration)
 from .sql_generator import GenerationError, ModelRefusal, ModelTimeout
 
 router = APIRouter()
@@ -32,6 +33,8 @@ class SessionQuestionRequest(BaseModel):
     question: str | None = Field(default=None, max_length=2000)
     clarification_id: str | None = Field(default=None, min_length=1, max_length=128)
     choice: str | None = Field(default=None, min_length=1, max_length=128)
+    file_id: str | None = Field(default=None, min_length=1, max_length=128)
+    file_ids: list[str] | None = Field(default=None, min_length=1, max_length=20)
 
 
 class SessionFileRequest(BaseModel):
@@ -131,6 +134,7 @@ def _process_plan_result(session_id: str, message_id: str, file_id: str, result:
             expires_at=expires_at,
             pending_plan=result["pending_plan"],
             answers=answers,
+            file_id=file_id,
         )
         return {
             "status": "clarification_required",
@@ -154,17 +158,24 @@ def _process_plan_result(session_id: str, message_id: str, file_id: str, result:
     return response
 
 
-def _ensure_session_files(session: dict, store) -> None:
-    """A two-file session must still have both CSVs intact before any analysis."""
+def _ensure_session_files(session: dict, store, file_ids: list[str] | None = None) -> None:
+    """A multi-file session must still have the selected files intact."""
     files = session.get("files") or []
-    if len(files) <= 1:
-        return
+    if file_ids is not None:
+        by_id = {record["file_id"]: record for record in files}
+        if any(file_id not in by_id for file_id in file_ids):
+            raise DataError("INVALID_ARGUMENT", "会话关联文件已改变，请重新提问。", 409)
+        selected = [by_id[file_id] for file_id in file_ids]
+    else:
+        if len(files) <= 1:
+            return
+        selected = files
     problems = []
     missing = False
-    for record in files:
+    for record in selected:
         status = store.file_status(record, verify_hash=True)
         if not status["available"]:
-            label = "第一份 CSV" if record["position"] == 0 else "第二份 CSV"
+            label = file_position_label(int(record.get("position", 0)))
             problems.append(f"{label}（{record['filename']}）：{status['message']}")
             if status["reason"] == "missing":
                 missing = True
@@ -172,11 +183,17 @@ def _ensure_session_files(session: dict, store) -> None:
         raise DataError("INVALID_ARGUMENT", "；".join(problems), 404 if missing else 409)
 
 
-def _load_and_activate(session: dict, store) -> tuple[str, dict]:
-    primary = session.get("file")
-    if not primary:
+def _load_and_activate(session: dict, store, file_id: str | None = None) -> tuple[str, dict]:
+    files = session.get("files") or []
+    if file_id is None:
+        target = files[0] if files else session.get("file")
+    else:
+        target = next((record for record in files if record["file_id"] == file_id), None)
+        if target is None:
+            raise DataError("INVALID_ARGUMENT", "所选数据表不属于当前会话。", 409)
+    if not target:
         raise DataError("DEPENDENCY_UNAVAILABLE", "历史会话未关联 CSV 文件，无法继续分析。", 503)
-    file_id = primary["file_id"]
+    file_id = target["file_id"]
     record, content = store.read_file(file_id)
     try:
         activate_file(file_id, record["filename"], content)
@@ -185,31 +202,61 @@ def _load_and_activate(session: dict, store) -> tuple[str, dict]:
     return file_id, record
 
 
-def _ask_initial(session_id: str, session: dict, question: str, store) -> dict:
+def _ask_initial(session_id: str, session: dict, request: SessionQuestionRequest, store) -> dict:
+    question = (request.question or "").strip()
     message_id = store.add_message(session_id, question)
     answers: dict = {}
     files = session.get("files") or []
-    if len(files) == 1 and two_file_question_issue(question, [files[0], {}]):
-        return _business_error(message_id, session_id, "INVALID_ARGUMENT", "请先添加第二份 CSV，再发起双表比较。", store, answers)
-    issue = two_file_question_issue(question, files)
-    if issue:
-        if issue.startswith("当前双文件会话暂不支持双表比较") and not any(
-            word in question.lower() for word in ("合并", "关联", "连接", "join", "merge")
-        ):
-            try:
-                _ensure_session_files(session, store)
-                options, plan = prepare_comparison(session.get("files") or [], store)
+    try:
+        mode, targets = resolve_question_targets(
+            question, files, file_id=request.file_id, file_ids=request.file_ids,
+        )
+    except DataError as exc:
+        store.update_message_error(message_id, session_id, exc.code, exc.message, answers=answers)
+        raise
+
+    if mode == "compare":
+        selected = [file for file in files if file["file_id"] in targets]
+        selected.sort(key=lambda file: targets.index(file["file_id"]))
+        try:
+            _ensure_session_files(session, store, targets)
+            lowered = question.lower()
+            if any(w in lowered for w in ("应用", "软件", "application", "app")) and any(
+                w in lowered for w in ("时长", "时间", "用时", "duration")
+            ):
+                if any(w in question for w in ("每天", "每日", "按天", "每周", "按周", "工作日", "周末", "仅", "只看", "不含", "筛选")):
+                    return _business_error(
+                        message_id, session_id, "OUT_OF_SCOPE",
+                        "目前按应用时长比较仅支持所选数据表各自的全部记录，不支持额外日期或筛选条件。",
+                        store, answers,
+                    )
+                options, plan = prepare_application_duration(selected, store)
                 return _process_plan_result(session_id, message_id, session["file"]["file_id"], {
-                    "status": "clarification_required", "id": "comparison_metric",
-                    "question": "请选择两份 CSV 的比较口径；合计前请确认字段含义和单位一致。",
+                    "status": "clarification_required", "id": "application_duration_scope",
+                    "question": "请选择分组字段并确认时长格式和统计规则；结果比较所选数据表内全部记录，不推断原因。",
                     "options": options, "pending_plan": plan,
                 }, answers, store)
-            except Exception as exc:
-                return _handle_flow_exception(exc, message_id=message_id, session_id=session_id, answers=answers, store=store)
-        return _business_error(message_id, session_id, "OUT_OF_SCOPE", issue, store, answers)
+            if any(w in lowered for w in ("时长", "时间", "duration", "按应用", "每个", "各个", "原因", "趋势")):
+                return _business_error(
+                    message_id, session_id, "OUT_OF_SCOPE",
+                    "当前无法按所问指标或分组比较这些数据表；请明确询问记录数或同名数值列合计。",
+                    store, answers,
+                )
+            options, plan = prepare_comparison(selected, store)
+            return _process_plan_result(session_id, message_id, session["file"]["file_id"], {
+                "status": "clarification_required", "id": "comparison_metric",
+                "question": "请选择数据表的比较口径；合计前请确认字段含义和单位一致。",
+                "options": options, "pending_plan": plan,
+            }, answers, store)
+        except Exception as exc:
+            return _handle_flow_exception(
+                exc, message_id=message_id, session_id=session_id, answers=answers, store=store,
+            )
+
+    target_file_id = targets[0]
     try:
         _ensure_session_files(session, store)
-        file_id, _ = _load_and_activate(session, store)
+        file_id, _ = _load_and_activate(session, store, target_file_id)
         schema = get_schema(file_id)
     except DataError as exc:
         store.update_message_error(message_id, session_id, exc.code, exc.message, answers=answers)
@@ -246,9 +293,19 @@ def _ask_followup(session_id: str, session: dict, request: SessionQuestionReques
         )
         raise DataError("INVALID_ARGUMENT", "澄清状态无效，请重新提问。", 400)
     answers = {**message["answers"], rule_id: request.choice}
+    if pending_plan.get("kind") == "application_duration_comparison":
+        try:
+            _ensure_session_files(session, store, pending_plan.get("file_ids"))
+            result = execute_application_duration(session.get("files") or [], pending_plan, request.choice, store)
+            response = {**result, "message_id": message["message_id"], "session_id": session_id,
+                        "clarifications": {"application_duration_scope": message["clarification_options"][request.choice]}}
+            store.update_message_success(message["message_id"], session_id, response, answers)
+            return response
+        except Exception as exc:
+            return _handle_flow_exception(exc, message_id=message["message_id"], session_id=session_id, answers=answers, store=store)
     if pending_plan.get("kind") == "two_file_comparison":
         try:
-            _ensure_session_files(session, store)
+            _ensure_session_files(session, store, pending_plan.get("file_ids"))
             result = execute_comparison(session.get("files") or [], pending_plan, request.choice, store)
             response = {**result, "message_id": message["message_id"], "session_id": session_id,
                         "clarifications": {"comparison_metric": message["clarification_options"][request.choice]}}
@@ -258,7 +315,8 @@ def _ask_followup(session_id: str, session: dict, request: SessionQuestionReques
             return _handle_flow_exception(exc, message_id=message["message_id"], session_id=session_id, answers=answers, store=store)
     try:
         _ensure_session_files(session, store)
-        file_id, _ = _load_and_activate(session, store)
+        target_file_id = message.get("clarification_file_id")
+        file_id, _ = _load_and_activate(session, store, target_file_id)
         schema = get_schema(file_id)
     except DataError as exc:
         store.update_message_error(
@@ -287,12 +345,16 @@ def _ask_session_question(session_id: str, request: SessionQuestionRequest) -> d
     if request.clarification_id:
         if not request.choice:
             raise DataError("INVALID_ARGUMENT", "请选择澄清选项。", 400)
+        if request.file_id is not None or request.file_ids is not None:
+            raise DataError("INVALID_ARGUMENT", "澄清续答不需要重新选择数据表。", 400)
         return _ask_followup(session_id, session, request, store)
     if request.choice is not None:
         raise DataError("INVALID_ARGUMENT", "请提供澄清标识后再选择选项。", 400)
+    if request.file_id is not None and request.file_ids is not None:
+        raise DataError("INVALID_ARGUMENT", "请勿同时指定 file_id 和 file_ids。", 400)
     if not request.question or not request.question.strip():
         raise DataError("INVALID_ARGUMENT", "请输入问题。", 400)
-    return _ask_initial(session_id, session, request.question.strip(), store)
+    return _ask_initial(session_id, session, request, store)
 
 
 @router.post("/api/sessions")

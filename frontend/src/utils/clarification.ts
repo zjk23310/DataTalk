@@ -9,6 +9,7 @@ export const CLARIFICATION_KEY_LABEL: Record<string, string> = {
   timezone: '时区',
   cross_day: '跨天规则',
   overlap: '重叠规则',
+  application_duration_scope: '分组与时长口径',
 };
 
 export const CLARIFICATION_OPTION_LABEL: Record<string, Record<string, string>> = {
@@ -20,6 +21,7 @@ export const CLARIFICATION_OPTION_LABEL: Record<string, Record<string, string>> 
   timezone: { UTC: 'UTC', 'Asia/Shanghai': '中国标准时间（上海）' },
   cross_day: { split: '按自然日拆分', start_day: '全部计入开始日期' },
   overlap: { separate: '分别累计每条记录', union: '合并重叠时间后统计' },
+  application_duration_scope: { process: '按 Process 分组，逐条累计时长', name: '按 Name 分组，逐条累计时长' },
 };
 
 export function clarificationKeyLabel(key: string): string {

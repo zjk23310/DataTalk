@@ -47,8 +47,9 @@ export function ResultCard({
   onOpenSql,
 }: ResultCardProps) {
   const chartSpec = useMemo(
-    () => inferChartSpec(data.columns, data.rows, data.chart_type, Boolean(data.plan)),
-    [data.columns, data.rows, data.chart_type, data.plan],
+    () => inferChartSpec(data.chart_columns ?? data.columns, data.chart_rows ?? data.rows,
+      data.chart_type, Boolean(data.plan), Boolean(data.chart_rows)),
+    [data.columns, data.rows, data.chart_columns, data.chart_rows, data.chart_type, data.plan],
   );
   const kpi = useMemo(() => inferKpiSummary(data.columns, data.rows), [data.columns, data.rows]);
   const filters = useMemo(() => {
@@ -205,12 +206,13 @@ export function ResultCard({
               <Download size={14} /> 导出 CSV
             </button>
           )}
-          <button type="button" className="btn btn-outline-blue btn-sm" onClick={openDrawer}>
+          {data.sql && <button type="button" className="btn btn-outline-blue btn-sm" onClick={openDrawer}>
             <Code2 size={14} /> 查看 SQL
-          </button>
+          </button>}
         </div>
       </div>
 
+      {data.summary && <p className="result-summary">{data.summary}</p>}
       {!isEmpty && data.message ? (
         <div className="banner banner-warning" style={{ marginBottom: 14 }}>
           <AlertTriangle size={16} />
@@ -357,9 +359,9 @@ export function ResultCard({
             )}
           </div>
 
-          <button type="button" className="evidence-sql-link" onClick={openDrawer}>
+          {data.sql ? <button type="button" className="evidence-sql-link" onClick={openDrawer}>
             <Code2 size={14} /> 展开只读 SQL 抽屉 →
-          </button>
+          </button> : <span className="evidence-value">计算方式：本地按所选字段累计 Duration；本次未使用 SQL。</span>}
         </aside>
       </div>
     </div>

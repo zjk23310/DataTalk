@@ -9,8 +9,12 @@ export interface FileInfo {
   file_id: string;
   filename: string;
   row_count: number;
+  size_bytes?: number;
   columns: ColumnInfo[];
   warnings: string[];
+  format?: 'csv' | 'xlsx';
+  sheet?: string;
+  sheets?: string[];
 }
 
 export type ErrorCode =
@@ -68,6 +72,9 @@ export interface QuerySuccessResponse {
   generation_attempts?: number;
   filters?: string[];
   chart_type?: 'bar' | 'line' | 'table' | null;
+  summary?: string;
+  chart_columns?: string[];
+  chart_rows?: CellValue[][];
   session_id?: string;
   unit?: string;
   plan?: AgentPlan;

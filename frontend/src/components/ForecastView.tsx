@@ -30,8 +30,8 @@ export function ForecastView({ currentFile, requiresUpload, onUpload }: Props) {
 
   if (!currentFile || requiresUpload) {
     return <div className="page-container"><div className="page-header"><div><h1>月度预测</h1>
-      <p className="page-subtitle">请先上传一份需要预测的 CSV。历史会话或双文件分析后，需要重新上传要预测的文件。</p></div></div>
-      <div className="card"><button type="button" className="btn btn-primary" onClick={onUpload}>前往上传 CSV</button></div></div>;
+      <p className="page-subtitle">请先上传一份需要预测的 CSV 或 Excel 数据表。历史会话或多表分析后，需要重新上传要预测的文件。</p></div></div>
+      <div className="card"><button type="button" className="btn btn-primary" onClick={onUpload}>前往上传数据</button></div></div>;
   }
 
   const dates = currentFile.columns.filter((column) => column.type === 'date');
@@ -61,7 +61,7 @@ export function ForecastView({ currentFile, requiresUpload, onUpload }: Props) {
       <p className="page-subtitle">对 {currentFile.filename} 的单个数值指标按月统计并预测，至少需要 8 个连续完整月份。</p></div></div>
     <form className="card forecast-form" onSubmit={(e) => void submit(e)}>
       <h2>选择数据与方法</h2>
-      <p className="small-text">始终统计 CSV 的全部记录，不自动筛选、去重或补齐缺失月份。</p>
+      <p className="small-text">始终统计当前数据表的全部记录，不自动筛选、去重或补齐缺失月份。</p>
       {(!dates.length || !numbers.length) && <div role="alert" className="banner banner-warning">文件需要可识别的日期列（YYYY-MM-DD）和数值列，请检查或重新上传。</div>}
       <div className="forecast-grid">
         <label>日期列<select aria-label="日期列" value={form.dateField} disabled={busy} onChange={(e) => update({ dateField: e.target.value })}>
@@ -87,7 +87,7 @@ export function ForecastView({ currentFile, requiresUpload, onUpload }: Props) {
       </fieldset>
       <button type="submit" className="btn btn-primary" disabled={busy || Boolean(problem)}>{busy ? '正在计算…' : '开始预测'}</button>
       {problem && <p className="small-text">{problem}</p>}
-      {error && <div className="banner banner-danger" role="alert"><span>{error.message}{error.httpStatus === 404 ? ' 请重新上传 CSV 后重试。' : ''}</span></div>}
+      {error && <div className="banner banner-danger" role="alert"><span>{error.message}{error.httpStatus === 404 ? ' 请重新上传数据表后重试。' : ''}</span></div>}
     </form>
     {result && <div className="card forecast-results" aria-live="polite">
       <h2>预测结果</h2>

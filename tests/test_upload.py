@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -113,8 +114,9 @@ class UploadTests(unittest.TestCase):
 
     def test_chunked_body_limit(self):
         head = b'--demo\r\nContent-Disposition: form-data; name="file"; filename="a.csv"\r\n\r\n'
-        response = self.client.post("/api/files", content=iter([head] + [b"x" * 1048576] * 11),
-                                    headers={"content-type": "multipart/form-data; boundary=demo"})
+        with patch("datatalk.app.MAX_REQUEST_BYTES", 2 * 1024 * 1024):
+            response = self.client.post("/api/files", content=iter([head] + [b"x" * 1048576] * 3),
+                                        headers={"content-type": "multipart/form-data; boundary=demo"})
         self.assertEqual(response.status_code, 413)
 
     def test_incomplete_multipart_does_not_replace_data(self):

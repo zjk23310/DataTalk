@@ -1,15 +1,15 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Database,
   FileSpreadsheet,
-  FlaskConical,
   MessageSquare,
-  ShieldCheck,
+  PanelLeftClose,
+  PanelLeftOpen,
   TrendingUp,
   Upload,
 } from 'lucide-react';
 import { postQuestion, uploadCsvFile } from './api/client';
-import { askHistory, attachHistoryFile, createHistory, getHistory, listHistory, type HistorySummary } from './api/history';
+import { askHistory, attachHistoryFile, createHistory, getHistory, listHistory, type HistoryFile, type HistorySummary } from './api/history';
 import { historyToChat } from './utils/history';
 import { HistoryView } from './components/HistoryView';
 import { ForecastView } from './components/ForecastView';
@@ -17,8 +17,6 @@ import { ChatView } from './components/ChatView';
 import { OverviewView } from './components/OverviewView';
 import { SqlDrawer } from './components/SqlDrawer';
 import { UploadView } from './components/UploadView';
-import { createSampleSalesFile } from './data/sampleSales';
-import { createSampleTimeFile } from './data/sampleTime';
 import type {
   ActiveTab,
   ApiErrorResponse,
@@ -43,8 +41,16 @@ function nextId(prefix: string): string {
   return `${prefix}-${Date.now()}-${seq++}`;
 }
 
+const MAX_UPLOAD_MB = 100;
+const MAX_DATA_TABLES = 20;
+
+function asHistoryFile(file: FileInfo): HistoryFile {
+  const history = file as Partial<HistoryFile>;
+  return { ...file, available: history.available ?? true, message: history.message ?? '' };
+}
+
 export function App() {
-  const [demoMode, setDemoMode] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>('upload');
   const [currentFile, setCurrentFile] = useState<FileInfo | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -59,26 +65,35 @@ export function App() {
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [fileUnavailable, setFileUnavailable] = useState<string | null>(null);
   const [restored, setRestored] = useState(false);
-  const [secondFile, setSecondFile] = useState<string | null>(null);
+  const [sessionFiles, setSessionFiles] = useState<HistoryFile[]>([]);
+  const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
 
-  const refreshHistory = async () => {
+  const refreshHistory = useCallback(async () => {
     setHistoryLoading(true);
     const result = await listHistory();
     if (result.ok) { setHistorySessions(result.data.sessions); setHistoryError(null); }
     else setHistoryError(result.error.message);
     setHistoryLoading(false);
-  };
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'upload') {
+      void refreshHistory();
+    }
+  }, [activeTab, refreshHistory]);
 
   const openHistory = async (id: string) => {
     setHistoryLoading(true);
     const result = await getHistory(id);
     if (result.ok) {
       const session = result.data;
+      const files = session.files ?? [session.file];
       setCurrentFile(session.file);
-      const unavailable = session.files?.find((f) => !f.available);
-      setFileUnavailable(unavailable ? unavailable.message : session.file.available ? null : session.file.message);
-      setSecondFile(session.files?.[1]?.filename ?? null);
+      setSessionFiles(files);
+      setSelectedFileId(session.file.file_id);
+      const unavailable = files.find((f) => !f.available);
+      setFileUnavailable(unavailable ? unavailable.message : null);
       setAttachError(null);
       setChatItems(historyToChat(session));
       setAgentSessionId(session.session_id);
@@ -106,20 +121,32 @@ export function App() {
     // Per api-draft.md: new successful upload immediately invalidates old ID,
     // so clear previous results and clarification state.
     setCurrentFile(fileInfo);
+    setSessionFiles([asHistoryFile(fileInfo)]);
+    setSelectedFileId(fileInfo.file_id);
     setUploadError(null);
     setChatItems([]);
     setSqlDrawer(null);
     setAgentSessionId(null);
     setFileUnavailable(null);
     setRestored(false);
-    setSecondFile(null);
     setAttachError(null);
   }, []);
 
-  const handleAttachFile = async (file: File) => {
-    if (!currentFile || busy || secondFile) return;
+  const handleAttachFiles = async (files: File[]) => {
+    if (!currentFile || busy || files.length === 0) return;
+    if (sessionFiles.length + files.length > MAX_DATA_TABLES) {
+      setAttachError(`单个会话最多 ${MAX_DATA_TABLES} 个数据表，当前还能添加 ${Math.max(0, MAX_DATA_TABLES - sessionFiles.length)} 个。`);
+      return;
+    }
+    const selectedBytes = files.reduce((total, file) => total + file.size, 0);
+    const existingBytes = sessionFiles.reduce((total, file) => total + (file.size_bytes ?? 0), 0);
+    if (existingBytes + selectedBytes > MAX_UPLOAD_MB * 1024 * 1024) {
+      setAttachError('所选文件加入后会使会话累计大小超过 100 MB，请分批添加或精简文件。');
+      return;
+    }
     setBusy(true);
     setAttachError(null);
+    let attachedAny = false;
     try {
       let id = agentSessionId;
       if (!id) {
@@ -129,12 +156,22 @@ export function App() {
         setAgentSessionId(id);
         setQuestionMode('agent');
       }
-      const uploaded = await uploadCsvFile(file);
-      if (!uploaded.ok) { setAttachError(uploaded.error.message); return; }
-      const attached = await attachHistoryFile(id, uploaded.data.file_id);
-      if (!attached.ok) { setAttachError(attached.error.message); return; }
-      setSecondFile(attached.data.files?.[1]?.filename ?? uploaded.data.filename);
-      setRestored(true);
+      for (const file of files) {
+        if (file.size > MAX_UPLOAD_MB * 1024 * 1024) {
+          setAttachError(`“${file.name}”超过单次上传 ${MAX_UPLOAD_MB} MB 上限。`);
+          break;
+        }
+        const uploaded = await uploadCsvFile(file);
+        if (!uploaded.ok) { setAttachError(uploaded.error.message); break; }
+        const attached = await attachHistoryFile(id, uploaded.data.file_id);
+        if (!attached.ok) { setAttachError(attached.error.message); break; }
+        attachedAny = true;
+        const nextFiles = attached.data.files ?? [...sessionFiles, asHistoryFile(uploaded.data)];
+        setSessionFiles(nextFiles);
+        setSelectedFileId((selected) => selected ?? nextFiles[0]?.file_id ?? null);
+      }
+      if (attachedAny) setRestored(true);
+      void refreshHistory();
     } finally { setBusy(false); }
   };
 
@@ -145,6 +182,7 @@ export function App() {
       const result = await uploadCsvFile(file);
       if (result.ok) {
         applyUploadSuccess(result.data);
+        void refreshHistory();
       } else {
         // Per api-draft.md: failed upload preserves previous valid file.
         setUploadError(result.error);
@@ -152,14 +190,6 @@ export function App() {
     } finally {
       setUploading(false);
     }
-  };
-
-  const handleLoadDemoSample = async () => {
-    await handleUploadFile(createSampleSalesFile());
-  };
-
-  const handleLoadDemoTimeSample = async () => {
-    await handleUploadFile(createSampleTimeFile());
   };
 
   const appendApiOutcome = (
@@ -259,7 +289,10 @@ export function App() {
           sessionId = created.data.session_id;
           setAgentSessionId(sessionId);
         }
-        response = await askHistory(sessionId, { question: trimmed });
+        response = await askHistory(sessionId, {
+          question: trimmed,
+          file_id: selectedFileId ?? currentFile.file_id,
+        });
       } else {
         response = await postQuestion({ file_id: currentFile.file_id, question: trimmed });
       }
@@ -382,7 +415,6 @@ export function App() {
       <header className="app-header">
         <div className="brand-group">
           <span className="brand-title">DataTalk</span>
-          <span className="brand-tag">对话式数据分析原型</span>
         </div>
 
         <div className="header-right">
@@ -395,52 +427,54 @@ export function App() {
             >
               <FileSpreadsheet size={14} />
               <span>{currentFile.filename}</span>
-              <span className="header-file-meta">{currentFile.row_count} 行</span>
+              <span className="header-file-meta">
+                {currentFile.row_count} 行
+                {sessionFiles.length > 1 ? ` · ${sessionFiles.length} 个数据表` : ''}
+              </span>
             </button>
           )}
-
-          <button
-            type="button"
-            aria-pressed={demoMode}
-            className={demoMode ? 'demo-toggle-btn demo-toggle-active' : 'demo-toggle-btn'}
-            onClick={() => setDemoMode((prev) => !prev)}
-            title="切换是否显示演示辅助入口（一键载入测试数据集、异常态与边界演示）"
-          >
-            <FlaskConical size={13} />
-            <span>{demoMode ? '演示模式：开' : '演示模式'}</span>
-          </button>
-
-          <span className="header-privacy">
-            <ShieldCheck size={14} /> 原始数据行不发送给模型
-          </span>
         </div>
       </header>
 
       <div className="app-body">
-        <aside className="app-sidebar">
-          <div className="sidebar-heading">工作区</div>
+        <aside className={sidebarCollapsed ? 'app-sidebar app-sidebar-collapsed' : 'app-sidebar'}>
+          <div className="sidebar-top">
+            {!sidebarCollapsed && <div className="sidebar-heading">工作区</div>}
+            <button
+              type="button"
+              className="sidebar-toggle"
+              aria-expanded={!sidebarCollapsed}
+              aria-label={sidebarCollapsed ? '展开工作区' : '折叠工作区'}
+              title={sidebarCollapsed ? '展开工作区' : '折叠工作区'}
+              onClick={() => setSidebarCollapsed((prev) => !prev)}
+            >
+              {sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
+            </button>
+          </div>
           <nav aria-label="主导航">
             <ul className="sidebar-nav">
               <li>
                 <button
                   type="button"
                   className={activeTab === 'upload' ? 'nav-item nav-item-active' : 'nav-item'}
+                  title={sidebarCollapsed ? '上传数据' : undefined}
                   disabled={busy || historyLoading || uploading}
                   onClick={() => setActiveTab('upload')}
                 >
                   <Upload size={17} />
-                  <span>上传数据</span>
+                  <span className="nav-label">上传数据</span>
                 </button>
               </li>
               <li>
                 <button
                   type="button"
                   className={activeTab === 'overview' ? 'nav-item nav-item-active' : 'nav-item'}
+                  title={sidebarCollapsed ? '数据概览' : undefined}
                   disabled={busy || historyLoading || uploading}
                   onClick={() => setActiveTab('overview')}
                 >
                   <Database size={17} />
-                  <span>数据概览</span>
+                  <span className="nav-label">数据概览</span>
                   {currentFile && <span className="nav-count">{currentFile.columns.length}</span>}
                 </button>
               </li>
@@ -448,11 +482,12 @@ export function App() {
                 <button
                   type="button"
                   className={activeTab === 'chat' ? 'nav-item nav-item-active' : 'nav-item'}
+                  title={sidebarCollapsed ? '对话分析' : undefined}
                   disabled={busy || historyLoading || uploading}
                   onClick={() => setActiveTab('chat')}
                 >
                   <MessageSquare size={17} />
-                  <span>对话分析</span>
+                  <span className="nav-label">对话分析</span>
                   {chatItems.length > 0 && (
                     <span className="nav-count">
                       {chatItems.filter((i) => i.kind === 'user').length}
@@ -460,32 +495,57 @@ export function App() {
                   )}
                 </button>
               </li>
-              <li><button type="button" disabled={busy || uploading || historyLoading} className={activeTab === 'history' ? 'nav-item nav-item-active' : 'nav-item'} onClick={() => { setActiveTab('history'); void refreshHistory(); }}><MessageSquare size={17} /><span>历史会话</span></button></li>
-              <li><button type="button" disabled={busy || uploading || historyLoading} className={activeTab === 'forecast' ? 'nav-item nav-item-active' : 'nav-item'} onClick={() => setActiveTab('forecast')}><TrendingUp size={17} /><span>月度预测</span></button></li>
+              <li>
+                <button
+                  type="button"
+                  className={activeTab === 'history' ? 'nav-item nav-item-active' : 'nav-item'}
+                  title={sidebarCollapsed ? '历史会话' : undefined}
+                  disabled={busy || uploading || historyLoading}
+                  onClick={() => { setActiveTab('history'); void refreshHistory(); }}
+                >
+                  <MessageSquare size={17} />
+                  <span className="nav-label">历史会话</span>
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  className={activeTab === 'forecast' ? 'nav-item nav-item-active' : 'nav-item'}
+                  title={sidebarCollapsed ? '月度预测' : undefined}
+                  disabled={busy || uploading || historyLoading}
+                  onClick={() => setActiveTab('forecast')}
+                >
+                  <TrendingUp size={17} />
+                  <span className="nav-label">月度预测</span>
+                </button>
+              </li>
             </ul>
           </nav>
 
-          <div className="sidebar-footer">
-            <div className="sidebar-status-title">运行状态</div>
-            <div className="sidebar-status-desc">
-              直连本地 FastAPI 与 DuckDB 只读引擎。
-              {demoMode ? ' 已开启演示辅助入口（测试集载入与边界演示）。' : ''}
+          {!sidebarCollapsed && (
+            <div className="sidebar-footer">
+              <div className="sidebar-status-title">运行状态</div>
+              <div className="sidebar-status-desc">
+                本地 FastAPI 与 DuckDB 只读引擎，会话和文件保存在本机。
+              </div>
             </div>
-          </div>
+          )}
         </aside>
 
         <main className="app-main">
-          {activeTab === 'forecast' && <ForecastView key={currentFile?.file_id ?? 'none'} currentFile={currentFile} requiresUpload={restored || Boolean(secondFile) || Boolean(fileUnavailable)} onUpload={() => setActiveTab('upload')} />}
+          {activeTab === 'forecast' && <ForecastView key={currentFile?.file_id ?? 'none'} currentFile={currentFile} requiresUpload={restored || sessionFiles.length > 1 || Boolean(fileUnavailable)} onUpload={() => setActiveTab('upload')} />}
           {activeTab === 'history' && <HistoryView sessions={historySessions} loading={historyLoading} error={historyError} onRefresh={() => void refreshHistory()} onOpen={(id) => void openHistory(id)} />}
           {activeTab === 'upload' && (
             <UploadView
-              demoMode={demoMode}
               currentFile={currentFile}
               uploading={uploading}
               uploadError={uploadError}
+              historySessions={historySessions}
+              historyLoading={historyLoading}
+              historyError={historyError}
+              onRefreshHistory={() => void refreshHistory()}
+              onOpenHistory={(id) => void openHistory(id)}
               onUploadFile={handleUploadFile}
-              onLoadDemoSample={handleLoadDemoSample}
-              onLoadDemoTimeSample={handleLoadDemoTimeSample}
               onNavigate={(tab) => { if (!busy) setActiveTab(tab); }}
             />
           )}
@@ -494,17 +554,18 @@ export function App() {
           )}
           {activeTab === 'chat' && (
             <ChatView
-              demoMode={demoMode}
               currentFile={currentFile}
               items={chatItems}
               busy={busy}
               hasPendingClarification={hasPendingClarification}
               questionMode={questionMode}
               fileUnavailable={fileUnavailable}
-              classicUnavailable={restored || Boolean(agentSessionId)}
-              secondFile={secondFile}
+              classicUnavailable={restored || Boolean(agentSessionId) || sessionFiles.length > 1}
+              files={sessionFiles}
+              selectedFileId={selectedFileId ?? currentFile?.file_id ?? ''}
+              onSelectFile={setSelectedFileId}
               attachError={attachError}
-              onAttachFile={handleAttachFile}
+              onAttachFile={handleAttachFiles}
               onModeChange={setQuestionMode}
               onSendQuestion={(q) => void handleSendQuestion(q)}
               onConfirmClarification={(itemId, cId, key, label) =>
@@ -512,15 +573,16 @@ export function App() {
               }
               onCancelClarification={handleCancelClarification}
               onClearChat={() => {
+                if (!currentFile) return;
                 setChatItems([]);
                 setSqlDrawer(null);
                 setAgentSessionId(null);
-                setSecondFile(null);
+                setSessionFiles([asHistoryFile(currentFile)]);
+                setSelectedFileId(currentFile.file_id);
+                setFileUnavailable(null);
               }}
               onOpenSql={setSqlDrawer}
               onNavigate={(tab) => { if (!busy) setActiveTab(tab); }}
-              onLoadDemoSample={handleLoadDemoSample}
-              onLoadDemoTimeSample={handleLoadDemoTimeSample}
             />
           )}
         </main>

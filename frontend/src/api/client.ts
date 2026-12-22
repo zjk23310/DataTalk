@@ -1,6 +1,7 @@
 import type { ApiErrorResponse, FileInfo, QuestionApiResponse } from '../types';
 
 const DEFAULT_TIMEOUT_MS = 45_000;
+const UPLOAD_TIMEOUT_MS = 180_000;
 
 export interface UploadResult {
   ok: true;
@@ -242,7 +243,7 @@ export async function uploadCsvFile(
   formData.append('file', file);
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), UPLOAD_TIMEOUT_MS);
 
   try {
     const response = await fetch(`${baseUrl}/api/files`, {

@@ -93,11 +93,12 @@ export function inferChartSpec(
   rows: CellValue[][],
   hintChartType?: 'bar' | 'line' | 'table' | null,
   valueShape = false,
+  allowSingle = false,
 ): ChartSpec | null {
   if (hintChartType === 'table') {
     return null;
   }
-  if (columns.length < 2 || rows.length < 2 || rows.length > 50) {
+  if (columns.length < 2 || rows.length < (allowSingle ? 1 : 2) || rows.length > 50) {
     return null;
   }
 

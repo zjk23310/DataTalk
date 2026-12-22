@@ -16,6 +16,9 @@ from uuid import uuid4
 from .errors import DataError
 
 CLARIFICATION_TTL_SECONDS = 15 * 60
+MAX_SESSION_FILES = 20
+MAX_SESSION_MB = 100
+MAX_SESSION_BYTES = MAX_SESSION_MB * 1024 * 1024
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 _SCHEMA = """
@@ -42,7 +45,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS session_files (
     session_id TEXT NOT NULL,
     file_id TEXT NOT NULL,
-    position INTEGER NOT NULL CHECK (position IN (0, 1)),
+    position INTEGER NOT NULL CHECK (position >= 0),
     created_at TEXT NOT NULL,
     PRIMARY KEY (session_id, position),
     UNIQUE (session_id, file_id),
@@ -60,6 +63,7 @@ CREATE TABLE IF NOT EXISTS messages (
     clarification_question TEXT,
     clarification_options_json TEXT,
     clarification_expires_at TEXT,
+    clarification_file_id TEXT,
     pending_plan_json TEXT,
     answers_json TEXT,
     result_json TEXT,
@@ -96,6 +100,14 @@ def _parse_iso(value: str | None) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
+def file_position_label(position: int) -> str:
+    if position == 0:
+        return "第一份 CSV"
+    if position == 1:
+        return "第二份 CSV"
+    return f"第{position + 1}份 CSV"
+
+
 class HistoryStore:
     """One SQLite database plus a directory of raw CSV files."""
 
@@ -106,6 +118,8 @@ class HistoryStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self.files_dir.mkdir(parents=True, exist_ok=True)
         self._init_schema()
+        self._migrate_session_files_table()
+        self._migrate_message_columns()
         self._migrate_session_files()
         self._recover_interrupted_messages()
 
@@ -126,6 +140,43 @@ class HistoryStore:
     def _init_schema(self) -> None:
         with self._connect() as connection:
             connection.executescript(_SCHEMA)
+
+    def _migrate_session_files_table(self) -> None:
+        """Older databases limited position to 0/1 through a CHECK constraint."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'session_files'",
+            ).fetchone()
+            if row is None:
+                return
+            sql = row["sql"] or ""
+            if "position IN (0, 1)" not in sql and "position IN (0,1)" not in sql:
+                return
+            connection.execute("ALTER TABLE session_files RENAME TO session_files_legacy")
+            connection.execute(
+                "CREATE TABLE session_files ("
+                "session_id TEXT NOT NULL, file_id TEXT NOT NULL, "
+                "position INTEGER NOT NULL CHECK (position >= 0), created_at TEXT NOT NULL, "
+                "PRIMARY KEY (session_id, position), UNIQUE (session_id, file_id), "
+                "FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE, "
+                "FOREIGN KEY (file_id) REFERENCES files(file_id))"
+            )
+            connection.execute(
+                "INSERT INTO session_files (session_id, file_id, position, created_at) "
+                "SELECT session_id, file_id, position, created_at FROM session_files_legacy"
+            )
+            connection.execute("DROP TABLE session_files_legacy")
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_session_files_file ON session_files(file_id)"
+            )
+
+    def _migrate_message_columns(self) -> None:
+        with self._connect() as connection:
+            columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(messages)").fetchall()
+            }
+            if "clarification_file_id" not in columns:
+                connection.execute("ALTER TABLE messages ADD COLUMN clarification_file_id TEXT")
 
     def _migrate_session_files(self) -> None:
         # Earlier databases only stored the primary file on sessions.file_id.
@@ -262,13 +313,17 @@ class HistoryStore:
         messages = []
         for item in files:
             if not item["available"]:
-                label = "第一份 CSV" if item["position"] == 0 else "第二份 CSV"
+                label = file_position_label(item["position"])
                 messages.append(f"{label}（{item['filename']}）：{item['message']}")
         return {
             "files": files,
             "file": primary,
             "files_available": bool(files) and all(item["available"] for item in files),
             "files_message": "；".join(messages),
+            "file_count": len(files),
+            "total_size_bytes": sum(int(item.get("size_bytes") or 0) for item in files),
+            "max_files": MAX_SESSION_FILES,
+            "max_bytes": MAX_SESSION_BYTES,
         }
 
     def file_status(self, record: dict, *, verify_hash: bool = False) -> dict:
@@ -340,6 +395,12 @@ class HistoryStore:
         status = self.file_status(record, verify_hash=True)
         if not status["available"]:
             raise DataError("INVALID_ARGUMENT", status["message"], 404 if status["reason"] == "missing" else 409)
+        if int(record["size_bytes"]) > MAX_SESSION_BYTES:
+            raise DataError(
+                "RESOURCE_EXCEEDED",
+                f"单个会话的文件总大小不能超过 {MAX_SESSION_MB} MB。",
+                413,
+            )
         now = _iso(_now())
         session_id = uuid4().hex
         session_title = (title or record["filename"]).strip()[:200] or record["filename"]
@@ -374,14 +435,27 @@ class HistoryStore:
             if session is None:
                 raise DataError("INVALID_ARGUMENT", "历史会话不存在或已删除。", 404)
             rows = connection.execute(
-                "SELECT file_id, position FROM session_files WHERE session_id = ? ORDER BY position",
+                "SELECT sf.file_id, sf.position, f.size_bytes "
+                "FROM session_files sf JOIN files f ON f.file_id = sf.file_id "
+                "WHERE sf.session_id = ? ORDER BY sf.position",
                 (session_id,),
             ).fetchall()
             if any(row["file_id"] == file_id for row in rows):
                 raise DataError("INVALID_ARGUMENT", "该 CSV 文件已关联到当前会话。", 409)
-            if len(rows) >= 2:
-                raise DataError("INVALID_ARGUMENT", "每个历史会话最多关联两份 CSV 文件。", 409)
-            position = 0 if not any(row["position"] == 0 for row in rows) else 1
+            if len(rows) >= MAX_SESSION_FILES:
+                raise DataError(
+                    "INVALID_ARGUMENT",
+                    f"每个历史会话最多关联 {MAX_SESSION_FILES} 个数据表。",
+                    409,
+                )
+            total_bytes = sum(int(row["size_bytes"]) for row in rows)
+            if total_bytes + int(record["size_bytes"]) > MAX_SESSION_BYTES:
+                raise DataError(
+                    "RESOURCE_EXCEEDED",
+                    f"会话文件总大小不能超过 {MAX_SESSION_MB} MB，请移除部分数据表后再试。",
+                    413,
+                )
+            position = max((int(row["position"]) for row in rows), default=-1) + 1
             try:
                 connection.execute(
                     "INSERT INTO session_files (session_id, file_id, position, created_at) "
@@ -428,6 +502,16 @@ class HistoryStore:
                 "DELETE FROM session_files WHERE session_id = ? AND file_id = ?",
                 (session_id, file_id),
             )
+            remaining = connection.execute(
+                "SELECT file_id, position FROM session_files WHERE session_id = ? ORDER BY position",
+                (session_id,),
+            ).fetchall()
+            for index, item in enumerate(remaining):
+                if int(item["position"]) != index:
+                    connection.execute(
+                        "UPDATE session_files SET position = ? WHERE session_id = ? AND file_id = ?",
+                        (index, session_id, item["file_id"]),
+                    )
             connection.execute(
                 "UPDATE sessions SET updated_at = ? WHERE session_id = ?", (now, session_id),
             )
@@ -587,6 +671,7 @@ class HistoryStore:
             "clarification_question": row["clarification_question"],
             "clarification_options": self._json(row["clarification_options_json"], {}),
             "clarification_expires_at": row["clarification_expires_at"],
+            "clarification_file_id": row["clarification_file_id"],
             "pending_plan": self._json(row["pending_plan_json"], None),
             "answers": self._json(row["answers_json"], {}),
             "created_at": row["created_at"],
@@ -619,18 +704,19 @@ class HistoryStore:
         expires_at: str,
         pending_plan: dict,
         answers: dict,
+        file_id: str | None = None,
     ) -> None:
         now = _iso(_now())
         with self._connect() as connection:
             connection.execute(
                 "UPDATE messages SET status = 'clarification_required', clarification_id = ?, "
                 "clarification_rule = ?, clarification_question = ?, clarification_options_json = ?, "
-                "clarification_expires_at = ?, pending_plan_json = ?, answers_json = ?, "
-                "result_json = NULL, error_code = NULL, error_message = NULL, updated_at = ? "
-                "WHERE message_id = ?",
+                "clarification_expires_at = ?, clarification_file_id = ?, pending_plan_json = ?, "
+                "answers_json = ?, result_json = NULL, error_code = NULL, error_message = NULL, "
+                "updated_at = ? WHERE message_id = ?",
                 (
                     clarification_id, rule_id, question, json.dumps(options, ensure_ascii=False),
-                    expires_at, json.dumps(pending_plan, ensure_ascii=False),
+                    expires_at, file_id, json.dumps(pending_plan, ensure_ascii=False),
                     json.dumps(answers, ensure_ascii=False), now, message_id,
                 ),
             )
@@ -647,7 +733,7 @@ class HistoryStore:
                 "UPDATE messages SET status = 'success', clarification_id = NULL, "
                 "clarification_rule = NULL, clarification_question = NULL, "
                 "clarification_options_json = NULL, clarification_expires_at = NULL, "
-                "pending_plan_json = NULL, answers_json = ?, result_json = ?, "
+                "clarification_file_id = NULL, pending_plan_json = NULL, answers_json = ?, result_json = ?, "
                 "error_code = NULL, error_message = NULL, updated_at = ? WHERE message_id = ?",
                 (
                     json.dumps(answers, ensure_ascii=False),
@@ -668,7 +754,8 @@ class HistoryStore:
                 "UPDATE messages SET status = 'error', clarification_id = NULL, "
                 "clarification_rule = NULL, clarification_question = NULL, "
                 "clarification_options_json = NULL, clarification_expires_at = NULL, "
-                "pending_plan_json = NULL, result_json = NULL, error_code = ?, error_message = ?, "
+                "clarification_file_id = NULL, pending_plan_json = NULL, result_json = NULL, "
+                "error_code = ?, error_message = ?, "
                 "updated_at = ?, answers_json = COALESCE(?, answers_json) WHERE message_id = ?",
                 (
                     code, message, now,

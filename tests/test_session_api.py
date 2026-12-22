@@ -570,8 +570,8 @@ def test_attach_rejects_third_duplicate_unknown_and_missing_file(client):
     third_attach = client.post(
         f"/api/sessions/{session_id}/files", json={"file_id": third["file_id"]},
     )
-    assert third_attach.status_code == 409
-    assert "最多" in third_attach.json()["message"]
+    assert third_attach.status_code == 200
+    assert [item["file_id"] for item in third_attach.json()["files"]] == [first_id, second_id, third["file_id"]]
 
     extra = client.post(
         f"/api/sessions/{session_id}/files",
@@ -596,7 +596,7 @@ def test_attach_rejects_third_duplicate_unknown_and_missing_file(client):
     assert "缺失" in missing_attach.json()["message"]
 
     detail = client.get(f"/api/sessions/{session_id}").json()
-    assert [item["file_id"] for item in detail["files"]] == [first_id, second_id]
+    assert [item["file_id"] for item in detail["files"]] == [first_id, second_id, third["file_id"]]
 
 
 def test_detach_primary_is_rejected(client):
@@ -680,6 +680,45 @@ def test_two_file_comparison_count_and_changed_associations(client):
     assert rejected.status_code == 409
 
 
+def test_application_duration_answers_question_and_survives_restart(client):
+    first = upload(client, "first.csv", b"Name,Process,Duration\nTab A,Browser,1:30:00\nDoc,Editor,0:30:00\nTab B,Browser,0:30:00\n")
+    second = upload(client, "second.csv", b"Name,Process,Duration\nTab C,Browser,1:00:00\nMusic,Player,2:00:00\n")
+    sid = create_session(client, first["file_id"])["session_id"]
+    client.post(f"/api/sessions/{sid}/files", json={"file_id": second["file_id"]}).raise_for_status()
+    question = "分析两份文件的各应用使用时间给我两个月各应用的统计时间图，告诉我可能是什么原因导致时间变化"
+    with patch("datatalk.agent_planner._request") as model:
+        clarification = client.post(f"/api/sessions/{sid}/questions", json={"question": question}).json()
+        assert clarification["id"] == "application_duration_scope"
+        assert "count" not in clarification["options"]
+        assert "process" in clarification["options"]
+        simulate_restart()
+        response = client.post(f"/api/sessions/{sid}/questions", json={
+            "clarification_id": clarification["clarification_id"], "choice": "process"})
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert {r[0]: r[1:] for r in result["rows"]} == {
+            "Browser": [2.0, 1.0, -1.0], "Player": [0.0, 2.0, 2.0], "Editor": [0.5, 0.0, -0.5]}
+        assert "不能证明原因" in result["message"]
+        assert "2.50" in result["summary"] and "3.00" in result["summary"]
+        assert result["sql"] == ""
+        saved = client.get(f"/api/sessions/{sid}").json()["messages"][0]["result"]
+        assert saved["summary"] == result["summary"]
+        model.assert_not_called()
+
+
+def test_application_duration_rejects_invalid_data_and_unsupported_filters(client):
+    first = upload(client, "first.csv", b"Name,Duration\nBrowser,1:00:00\n")
+    second = upload(client, "second.csv", b"Name,Duration\nBrowser,unknown\n")
+    sid = create_session(client, first["file_id"])["session_id"]
+    client.post(f"/api/sessions/{sid}/files", json={"file_id": second["file_id"]}).raise_for_status()
+    rejected = client.post(f"/api/sessions/{sid}/questions", json={"question": "比较两份文件每天各应用使用时长"}).json()
+    assert rejected["status"] == "error"
+    clarification = client.post(f"/api/sessions/{sid}/questions", json={"question": "比较两份文件各应用使用时长"}).json()
+    response = client.post(f"/api/sessions/{sid}/questions", json={"clarification_id": clarification["clarification_id"], "choice": "name"})
+    assert response.status_code == 400
+    assert "时:分:秒" in response.json()["message"]
+
+
 def test_ambiguous_second_reference_requires_clarification(client):
     session_id, _, _, _ = two_file_session(client)
     with patch("datatalk.agent_planner._request") as model:
@@ -748,20 +787,26 @@ def test_two_file_session_allows_single_table_comparison_question(client):
     assert model.call_count == 1
 
 
-def test_two_file_session_rejects_question_about_second_file_only(client):
+def test_two_file_session_can_target_second_file_by_ordinal(client):
     session_id, first_id, second_id, _ = two_file_session(client)
-    with patch("datatalk.agent_planner._request", return_value=SALES_PLAN) as model:
+    second_plan = {
+        "status": "ready",
+        "steps": [
+            {"tool": "aggregate", "arguments": {
+                "measure": "应用", "operation": "count",
+                "group_by": ["应用"], "measure_kind": "other",
+            }},
+        ],
+    }
+    with patch("datatalk.agent_planner._request", return_value=second_plan) as model:
         response = client.post(
             f"/api/sessions/{session_id}/questions",
-            json={"question": "第二份 CSV 的订单金额合计是多少？"},
+            json={"question": "第二份 CSV 的各应用记录数是多少？"},
         )
-    assert response.status_code == 200
+    assert response.status_code == 200, response.text
     data = response.json()
-    assert data["status"] == "error"
-    assert data["code"] == "OUT_OF_SCOPE"
-    assert "只分析第一份主文件" in data["message"]
-    assert "第二份" in data["message"]
-    model.assert_not_called()
+    assert data["status"] == "success"
+    assert data["source"] == "sample_time.csv"
+    assert model.call_count == 1
     detail = client.get(f"/api/sessions/{session_id}").json()
-    assert detail["messages"][0]["status"] == "error"
-    assert detail["messages"][0]["error"]["code"] == "OUT_OF_SCOPE"
+    assert detail["messages"][0]["status"] == "success"

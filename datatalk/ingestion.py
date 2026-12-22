@@ -10,9 +10,9 @@ import re
 from .errors import DataError
 from .sql_generator import Column, SAMPLE_SALES_SCHEMA, TableSchema
 
-MAX_FILE_BYTES = 10 * 1024 * 1024
+MAX_FILE_BYTES = 100 * 1024 * 1024
 MAX_COLUMNS = 256
-TOO_LARGE = "文件超过 10 MB 上限，请拆分后再上传。"
+TOO_LARGE = "文件超过 100 MB 上限，请拆分后再上传。"
 PUBLIC_TYPES = {"INTEGER": "number", "DECIMAL": "number", "DATE": "date", "VARCHAR": "string"}
 _NUMBER = re.compile(r"[+-]?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -27,12 +27,14 @@ class SalesFile:
     decimal_scales: tuple[int, ...]
     # Keep the validated CSV, not a list of millions of individual Python objects.
     text: str = field(repr=False)
+    size_bytes: int = 0
 
     def metadata(self, file_id: str) -> dict:
         return {
             "file_id": file_id,
             "filename": self.filename,
             "row_count": self.row_count,
+            "size_bytes": self.size_bytes,
             "columns": [{"name": c.name, "type": PUBLIC_TYPES[c.type]} for c in self.schema.columns],
             "warnings": list(self.warnings),
         }
@@ -129,4 +131,4 @@ def parse_csv(filename: str, content: bytes) -> SalesFile:
         warnings.append("缺少销售表字段：" + "、".join(missing) + "。相关问题可能无法回答。")
     if any(c.type == "DECIMAL" and s > 38 for c, s in zip(columns, scales)):
         raise DataError("INVALID_ARGUMENT", "小数精度超出范围，请减少小数位或改用文本。")
-    return SalesFile(name, TableSchema("sales", columns), count, tuple(warnings), tuple(scales), text)
+    return SalesFile(name, TableSchema("sales", columns), count, tuple(warnings), tuple(scales), text, len(content))
