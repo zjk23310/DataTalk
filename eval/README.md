@@ -14,6 +14,9 @@ eval/
 ├── security_cases.csv       13 条只读沙箱用例，11 条应拒绝、2 条合法对照
 ├── time_questions_duration.csv 8 题，已有时长结构
 ├── time_questions_interval.csv 10 题，开始/结束时间结构
+├── file_quota_cases.md      文件大小与会话配额评测用例
+├── make_quota_fixtures.py    生成大文件配额评测 fixture
+├── excel_cases.md            Excel 工作簿导入评测用例
 ├── fixtures/                异常输入 fixture（空文件、无表头、重复列、缺列、GBK 编码）
 ├── run_eval.py              评测脚本，支持自检与真实调用
 ├── results/                 每次运行的结果，随仓库提交
@@ -59,6 +62,22 @@ M2 新增套件与原 31 题分开统计，不合并通过率，也不修改原 
 - 两个时间文件均为人工合成，真实 ManicTime 导出样例尚未纳入；时间字段、单位和异常规则见 `data/README.md`。
 - 新销售题和时间题的标准答案已根据数据独立核算；实际接口结果尚未执行，不能把本文件中的标准答案当作系统已通过。
 - 新增套件的验收门槛待团队在冻结时确认。时间套件依赖后端已经提供 `/api/agent/questions`、`calculate_duration` 和相应澄清项；缺少这些能力的版本按失败记录，不算通过。
+
+## 文件大小与会话配额评测（待实现）
+
+`eval/file_quota_cases.md` 定义了新规则的验收用例：不再单独限制单文件 10 MB，单次上传硬上限 100 MB，会话原文件总量不超过 100 MB，且最多 20 个数据表，加入会话时按会话剩余额度和数据表数校验。CSV 每个文件计 1 个数据表，Excel 每个选定工作表计 1 个数据表。
+
+使用以下命令生成测试用 CSV，输出到系统临时目录，不提交到仓库：
+
+```powershell
+.\.venv\Scripts\python.exe eval\make_quota_fixtures.py --out "$env:TEMP\datatalk_quota_fixtures"
+```
+
+当前代码仍限制单文件 10 MB，且历史会话最多两份 CSV；这些用例需等新实现合入后执行。大文件用例（100 MB）会明显增加内存和耗时，执行时应单独记录环境与结果。
+
+## Excel 导入评测（待实现）
+
+`eval/excel_cases.md` 规定了 `.xlsx` 工作表选择、类型识别、公式缓存值、加密和宏文件、配额、重启恢复及多表比较等验收用例。当前上传接口只接受 CSV，Excel 读取库和测试工作簿待实现时引入；生成的工作簿不得提交仓库。
 
 ## 通过标准（M2 冻结时的门槛）
 
