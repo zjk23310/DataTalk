@@ -194,6 +194,8 @@ def _ordinal_files(question: str, files: list[dict], *, loose: bool = False) -> 
     hits: list[dict] = []
     seen: set[str] = set()
     for index in indexes:
+        if not loose and not 1 <= index <= len(files):
+            raise DataError("INVALID_ARGUMENT", f"当前会话只有 {len(files)} 张数据表，无法选择第 {index} 张表。")
         if 1 <= index <= len(files):
             file = files[index - 1]
             if file["file_id"] not in seen:
@@ -239,6 +241,28 @@ def explicit_file_targets(question: str, files: list[dict]) -> list[dict]:
         if all(file["file_id"] != item["file_id"] for item in hits):
             hits.append(file)
     return hits
+
+
+def after_file_switch(question: str, target: dict) -> str:
+    """Remove a leading table selection for intent detection only.
+
+    Only a selection with no remaining request may replay a saved plan.
+    In particular, 回到第一张表 is a table selection, 回到第一次查询 is not.
+    """
+    text = re.sub(
+        r"^\s*(?:请\s*)?(?:帮我\s*)?(?:切换到|切换至|切换回|切回|换回|换到|回到|改用|使用|用|换成)?\s*",
+        "", question,
+    )
+    name = str(target.get("filename") or "").strip()
+    if name and text.lower().startswith(name.lower()):
+        rest = text[len(name):]
+    else:
+        match = _ORDINAL_FILE_RE.match(text) or _EN_ORDINAL_FILE_RE.match(text)
+        if not match:
+            return question
+        rest = text[match.end():]
+    rest = rest.strip(" \t\r\n，,。.；;！!、?？")
+    return "" if rest in ("一下", "吧", "一下吧") else rest
 
 
 def resolve_question_targets(

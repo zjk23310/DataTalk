@@ -251,6 +251,121 @@ def test_multi_file_switch_inherits_correct_source_and_references_prior_table(cl
     assert model.call_count == 0
 
 
+def test_three_tables_restore_and_modify_independent_contexts_after_restart(client):
+    sales = upload(client, "sales.csv", SALES)["file_id"]
+    scores = upload(client, "scores.csv", (
+        "班级,科目,成绩\n一班,数学,80\n一班,数学,90\n二班,数学,60\n一班,语文,50\n"
+    ).encode())["file_id"]
+    time = upload(client, "time.csv", TIME)["file_id"]
+    sid = session(client, [sales, scores, time])
+    first, _ = ask(client, sid, "统计各商品类别已完成订单的订单金额合计",
+                   plan(completed(), aggregate()), file_id=sales)
+    math = student_filter("科目", "数学")
+    average = aggregate("avg", ["班级"], "成绩")
+    second, _ = ask(client, sid, "统计各班级数学平均成绩", plan(math, average), file_id=scores)
+    duration = aggregate("sum", ["应用"], "使用时长")
+    duration["arguments"]["measure_kind"] = "duration"
+    third, _ = ask(client, sid, "统计各应用的使用时长", plan(duration), file_id=time)
+    for choice in ("minutes", "hours"):
+        third = client.post(f"/api/sessions/{sid}/questions", json={
+            "clarification_id": third["clarification_id"], "choice": choice,
+        }).json()
+    assert dict(third["rows"])["浏览器"] == pytest.approx(145 / 60)
+
+    if data_service._current is not None:
+        data_service._current.db.close()
+        data_service._current = None
+    history.reset_store()
+
+    # The UI can keep submitting the last selected file throughout all switches.
+    filtered, model = ask(client, sid, "第二张表只看一班", plan(
+        math, student_filter("班级", "一班"), average,
+    ), file_id=time)
+    assert filtered["rows"] == [["一班", 85]]
+    assert model.call_args.kwargs["context"]["message_id"] == second["message_id"]
+    minutes, model = ask(client, sid, "第三张表换成分钟显示", plan(duration), file_id=time)
+    assert minutes["clarifications"] == {"input_unit": "minutes", "output_unit": "minutes"}
+    assert dict(minutes["rows"])["浏览器"] == 145
+    assert model.call_args.kwargs["context"]["message_id"] == third["message_id"]
+    grouped, model = ask(client, sid, "换回第一张表，再按销售地区统计",
+                         plan(completed(), aggregate(group_by=["销售地区"])), file_id=time)
+    assert model.call_args.kwargs["context"]["message_id"] == first["message_id"]
+    assert dict(grouped["rows"]) == {"华东": 370, "华北": 418, "华南": 644}
+    assert grouped["context"]["filters"] == done_filters()
+
+    # Restore the latest modified state, even when the same table has older snapshots.
+    for _ in range(3):
+        for question, expected in (("换回第二张表", filtered), ("切回 TIME.CSV", minutes),
+                                   ("回到第一张表", grouped)):
+            restored, model = ask(client, sid, question, file_id=time)
+            model.assert_not_called()
+            assert restored["context"]["file_id"] == expected["context"]["file_id"]
+            assert restored["rows"] == expected["rows"]
+            assert restored["clarifications"] == expected["clarifications"]
+
+
+@pytest.mark.parametrize("question", [
+    "换回第一张表，再按销售地区统计", "回到第一张表，再按销售地区统计",
+    "第一张表再按销售地区统计", "切回 SALES.csv，再按销售地区统计",
+])
+def test_table_followup_uses_latest_snapshot_not_older_matching_group(client, question):
+    first = upload(client, "sales.csv", SALES)["file_id"]
+    second = upload(client, "other.csv", SALES)["file_id"]
+    sid = session(client, [first, second])
+    by_region = aggregate(group_by=["销售地区"])
+    ask(client, sid, "各销售地区订单金额合计", plan(by_region), file_id=first)
+    latest, _ = ask(client, sid, "已完成订单各商品类别销售额", plan(completed(), aggregate()), file_id=first)
+    ask(client, sid, "统计华南订单合计", plan(region(), aggregate()), file_id=second)
+    result, model = ask(client, sid, question, plan(completed(), by_region), file_id=second)
+    assert model.call_args.kwargs["context"] == latest["context"]
+    assert result["context"]["parent_message_id"] == latest["message_id"]
+    assert dict(result["rows"]) == {"华东": 370, "华北": 418, "华南": 644}
+
+
+def test_switch_cannot_silently_skip_filters_or_reuse_another_table(client):
+    first = upload(client, "sales.csv", SALES)["file_id"]
+    second = upload(client, "other.csv", SALES)["file_id"]
+    sid = session(client, [first, second])
+    sales, _ = ask(client, sid, "各商品类别已完成订单的销售额", plan(completed(), aggregate()), file_id=first)
+    other, model = ask(client, sid, "换到第二张表，统计各商品类别订单金额合计", plan(aggregate()), file_id=first)
+    assert model.call_args.kwargs["context"] is None
+    assert other["context"]["file_id"] == second
+
+    for question, incomplete in (
+        ("第一张表只看华南", plan(completed(), aggregate())),
+        ("第一张表只看华南", plan(region(), aggregate())),
+        ("回到第一张表，再按销售地区统计", plan(aggregate(group_by=["销售地区"]))),
+        ("换回第一张表，再按销售地区统计", plan(completed(), aggregate())),
+    ):
+        rejected, model = ask(client, sid, question, incomplete, file_id=first)
+        assert model.call_args.kwargs["context"]["message_id"] == sales["message_id"]
+        assert rejected["code"] == "NOT_ANALYZABLE"
+    invalid, model = ask(client, sid, "第三张表只看华南", file_id=first, status=400)
+    model.assert_not_called()
+    assert invalid["code"] == "INVALID_ARGUMENT"
+    detail = client.get(f"/api/sessions/{sid}").json()
+    assert detail["context"]["message_id"] == other["message_id"]
+    restored, model = ask(client, sid, "换回第一张表", file_id=second)
+    model.assert_not_called()
+    assert restored["rows"] == sales["rows"]
+
+
+def test_return_from_table_without_history_and_start_independent_query(client):
+    first = upload(client, "sales.csv", SALES)["file_id"]
+    second = upload(client, "new.csv", SALES)["file_id"]
+    sid = session(client, [first, second])
+    sales, _ = ask(client, sid, "各商品类别已完成订单的销售额", plan(completed(), aggregate()), file_id=first)
+    empty, model = ask(client, sid, "切换到第二张表", file_id=first)
+    model.assert_not_called()
+    assert "没有可恢复" in empty["message"]
+    result, model = ask(client, sid, "回到第一张表，只看华南", plan(completed(), region(), aggregate()))
+    assert model.call_args.kwargs["context"]["message_id"] == sales["message_id"]
+    assert dict(result["rows"]) == {"家居": 324, "食品": 320}
+    new, model = ask(client, sid, "换到第一张表，统计所有订单各商品类别的销售额", plan(aggregate()))
+    assert model.call_args.kwargs["context"] is None
+    assert new["context"]["filters"] == []
+
+
 def test_long_session_can_reference_first_and_model_context_is_bounded(client):
     fid = upload(client, "sample_sales.csv", SALES)["file_id"]
     sid = session(client, [fid])

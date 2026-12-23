@@ -42,14 +42,6 @@ _FOLLOWUP_RE = re.compile(
     r"比[^，。？?]{0,16}?(?:增长|下降|增加|减少|高|低)|"
     r"同比|环比|贡献|比较|对比)"
 )
-_FILE_ANALYSIS_ACTION_RE = re.compile(
-    r"(?:统计|分析|查询|计算|列出|显示|看看|看一下|多少|合计|平均|最高|最低|分组|排序|筛选|明细)"
-)
-_FILE_REFERENCE_STRIP_RE = re.compile(
-    r"第\s*(?:\d+|[一二两三四五六七八九十百千]+)\s*(?:张|份|个)?\s*(?:数据表|表格|表|文件|csv)?",
-    re.IGNORECASE,
-)
-_FILE_SWITCH_VERB_RE = re.compile(r"(?:换回|换到|切换到|切回|回到|改用|使用|用|换成)")
 
 # Politeness and filler words that should not make a pure reference look like
 # an additional analysis request.
@@ -441,22 +433,6 @@ def unsupported_context_request(question: str) -> str | None:
             "可以明确重新执行一次历史分析，或说明需要比较的指标与范围。"
         )
     return None
-
-
-def is_pure_file_switch(question: str, files: list[dict], explicit: list[dict]) -> bool:
-    if not explicit:
-        return False
-    text = question.strip()
-    for file in explicit:
-        name = str(file.get("filename") or "")
-        if name:
-            text = text.replace(name, " ")
-            text = text.replace(name.lower(), " ")
-    text = _FILE_REFERENCE_STRIP_RE.sub(" ", text)
-    text = _FILE_SWITCH_VERB_RE.sub(" ", text)
-    text = re.sub(r"(?:请|帮我|一下|吧|这张|那张|这|那|的)", " ", text)
-    text = re.sub(r"[\s，,。.；;！!、?？]+", "", text)
-    return not text or not _FILE_ANALYSIS_ACTION_RE.search(text)
 
 
 def filter_only_context(context: dict) -> dict:

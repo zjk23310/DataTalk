@@ -17,7 +17,6 @@ from .conversation_context import (
     build_context,
     compatible_with_schema,
     filter_only_context,
-    is_pure_file_switch,
     is_pure_history_reference,
     latest_context_for_file,
     resolve_history_reference,
@@ -29,7 +28,7 @@ from .conversation_context import (
 from .data_service import activate_file, get_schema
 from .errors import DataError
 from .history import CLARIFICATION_TTL_SECONDS, file_position_label, get_store
-from .session_boundary import explicit_file_targets, resolve_question_targets
+from .session_boundary import after_file_switch, explicit_file_targets, resolve_question_targets
 from .two_file_comparison import (execute_comparison, prepare_comparison,
                                   prepare_application_duration, execute_application_duration)
 from .sql_generator import GenerationError, ModelRefusal, ModelTimeout
@@ -168,6 +167,10 @@ def _process_plan_result(
             "options": options,
             "expires_at": expires_at,
         }
+    if question_context and question_context["relation"] == "followup" and file_record:
+        _check_followup_scope(
+            after_file_switch(question, file_record), question_context["parent_context"], result, schema,
+        )
     response = execute_plan(file_id, result, question=question)
     response = {
         **response,
@@ -283,6 +286,34 @@ def _apply_explicit_changes(plan: dict, question: str, schema) -> dict:
     return validated
 
 
+def _check_followup_scope(text: str, parent: dict, plan: dict, schema) -> None:
+    """Reject a plan that silently drops the scope of a simple aggregate follow-up."""
+    metric = parent.get("metric")
+    if not metric:
+        return
+    text = text.strip(" \t\r\n，,。.；;！!、?？")
+    regroup = re.fullmatch(r"(?:再)?按(.+?)(?:统计|分组|汇总)", text)
+    only = re.fullmatch(r"只看([^，,。；;]+)", text)
+    filters = [s["arguments"] for s in plan["steps"] if s["tool"] == "filter"]
+    aggregate = next((s["arguments"] for s in plan["steps"] if s["tool"] == "aggregate"), None)
+    replaced = set()
+    if regroup and regroup[1] in {c.name for c in schema.columns}:
+        if not aggregate or aggregate["group_by"] != [regroup[1]]:
+            raise PlanValidationError("计划没有按指定字段重新分组，请确认分组字段。")
+    elif only and aggregate and not re.search(r"前\s*\d|最高|最低|第一名|排名", only[1]):
+        # A value mentioned by this turn may replace the previous filter on
+        # that field. Other filters must still hold on the selected table.
+        replaced = {f["field"] for f in filters if str(f["value"]) and str(f["value"]) in only[1]}
+        if not replaced:
+            raise PlanValidationError("计划未包含本次指定的筛选值，请明确筛选字段和值。")
+    else:
+        return
+    if aggregate["measure"] != metric["field"] or aggregate["operation"] != metric["operation"]:
+        raise PlanValidationError("计划意外改变了原统计指标，请明确指标和计算方式。")
+    if any(f not in filters and f["field"] not in replaced for f in parent["filters"]):
+        raise PlanValidationError("计划遗漏了该表此前的筛选条件，请确认统计范围。")
+
+
 def _context_plan_compatible(context: dict, schema) -> bool:
     plan = context.get("plan")
     if not isinstance(plan, dict) or plan.get("status") != "ready":
@@ -324,14 +355,24 @@ def _choose_context(session_id: str, session: dict, request: SessionQuestionRequ
     files = session.get("files") or []
     histories = store.list_analysis_contexts(session_id)
     current = _current_context(session_id, session, store)
+    explicit = explicit_file_targets(question, files)
+    if len(explicit) > 1:
+        raise DataError("INVALID_ARGUMENT", "无法确定要分析哪一张数据表，请明确写出第几张表或文件名。")
+    intent_text = after_file_switch(question, explicit[0]) if explicit else question
+    # Resolve the table before classifying the follow-up. A new selection can
+    # have its own history even when the previous table has no active plan.
+    base = current
+    if explicit:
+        base = latest_context_for_file(histories, explicit[0]["file_id"])
+    elif current and request.file_id and current.get("last_request_file_id") != request.file_id:
+        base = latest_context_for_file(histories, request.file_id)
     relation_info = analyze_relation(
-        question, has_context=current is not None, has_history=bool(histories),
+        intent_text, has_context=base is not None, has_history=bool(histories),
     )
     relation = relation_info["relation"]
-    explicit = explicit_file_targets(question, files)
     if relation_info["reset"]:
         store.reset_context(session_id)
-        current = None
+        base = None
     result = {
         "relation": relation, "reset": relation_info["reset"],
         "reset_only": relation_info["reset_only"], "target_file_id": targets[0],
@@ -344,15 +385,12 @@ def _choose_context(session_id: str, session: dict, request: SessionQuestionRequ
         result["context_relation"] = "reset"
         return result
 
-    if explicit and is_pure_file_switch(question, files, explicit):
-        if len(explicit) != 1:
-            raise DataError("INVALID_ARGUMENT", "无法确定要切换到哪一张数据表，请明确写出第几张表或文件名。")
+    if explicit and not intent_text:
         target = explicit[0]["file_id"]
-        latest = latest_context_for_file(histories, target)
-        if latest is not None:
+        if base is not None:
             result.update({
-                "relation": "history", "target_file_id": target, "used_context": latest,
-                "parent_context": latest, "referenced_message_id": latest.get("message_id"),
+                "relation": "history", "target_file_id": target, "used_context": base,
+                "parent_context": base, "referenced_message_id": base.get("message_id"),
                 "context_relation": "history", "direct": True,
             })
         else:
@@ -380,43 +418,14 @@ def _choose_context(session_id: str, session: dict, request: SessionQuestionRequ
             "parent_context": context, "scope": scope,
             "referenced_message_id": selected["message_id"],
             "context_relation": "history",
-            "direct": scope == "full" and is_pure_history_reference(question, scope),
+            "direct": scope == "full" and is_pure_history_reference(intent_text, scope),
         })
         return result
 
-    if relation == "standalone":
-        target = explicit[0]["file_id"] if len(explicit) == 1 else targets[0]
-        result["target_file_id"] = target
-        return result
-
-    if relation == "followup":
-        if explicit:
-            if len(explicit) != 1:
-                raise DataError("INVALID_ARGUMENT", "无法确定要分析哪一张数据表，请明确写出第几张表或文件名。")
-            target = explicit[0]["file_id"]
-            used = current if current is not None and current.get("file_id") == target else None
-            result.update({
-                "target_file_id": target, "used_context": used, "parent_context": used,
-                "context_relation": "followup" if used is not None else "standalone",
-            })
-            return result
-        if current is None:
-            result["target_file_id"] = targets[0]
-            return result
-        requested = request.file_id
-        last = current.get("last_request_file_id")
-        if requested is not None and last is not None and requested != last:
-            target = requested if requested in {file["file_id"] for file in files} else targets[0]
-            latest = latest_context_for_file(histories, target)
-            used = latest if latest is not None and latest.get("file_id") == target else None
-            result.update({
-                "target_file_id": target, "used_context": used, "parent_context": used,
-                "context_relation": "followup" if used is not None else "standalone",
-            })
-            return result
+    if relation == "followup" and base is not None:
         result.update({
-            "target_file_id": current["file_id"], "used_context": current,
-            "parent_context": current, "context_relation": "followup",
+            "target_file_id": base["file_id"], "used_context": base,
+            "parent_context": base, "context_relation": "followup",
         })
         return result
     return result
