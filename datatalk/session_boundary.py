@@ -194,6 +194,8 @@ def _ordinal_files(question: str, files: list[dict], *, loose: bool = False) -> 
     hits: list[dict] = []
     seen: set[str] = set()
     for index in indexes:
+        if not loose and not 1 <= index <= len(files):
+            raise DataError("INVALID_ARGUMENT", f"当前会话只有 {len(files)} 张数据表，无法选择第 {index} 张表。")
         if 1 <= index <= len(files):
             file = files[index - 1]
             if file["file_id"] not in seen:
@@ -215,11 +217,52 @@ def _comparison_requested(
     if len(loose_ordinals) >= 2 and _COMPARE_ACTION.search(question):
         return True
     compact = re.sub(r"\s+", "", question.lower())
+    # "第二张表" contains the characters "二张表", but it names one ordinal
+    # table, not two tables. Remove ordinal references before phrase matching.
+    compact = _ORDINAL_FILE_RE.sub(" ", compact)
+    compact = re.sub(
+        r"第\s*(?:[一二三四五六七八九十]+|\d+)\s*(?:份|个|张)\s*(?:csv|文件|表格|表|数据集|数据表|数据)?",
+        " ", compact,
+    )
     if any(phrase in compact for phrase in _MULTI_PHRASES):
         return True
     if _MULTI_FILE_PATTERN.search(compact) or _MULTI_FILE_EN.search(question):
         return True
     return False
+
+
+def explicit_file_targets(question: str, files: list[dict]) -> list[dict]:
+    """Return files explicitly named or addressed by ordinal in the question."""
+    if not files or not isinstance(question, str) or not question.strip():
+        return []
+    lowered = question.strip().lower()
+    hits: list[dict] = []
+    for file in [*_mentioned_files(lowered, files), *_ordinal_files(lowered, files)]:
+        if all(file["file_id"] != item["file_id"] for item in hits):
+            hits.append(file)
+    return hits
+
+
+def after_file_switch(question: str, target: dict) -> str:
+    """Remove a leading table selection for intent detection only.
+
+    Only a selection with no remaining request may replay a saved plan.
+    In particular, 回到第一张表 is a table selection, 回到第一次查询 is not.
+    """
+    text = re.sub(
+        r"^\s*(?:请\s*)?(?:帮我\s*)?(?:切换到|切换至|切换回|切回|换回|换到|回到|改用|使用|用|换成)?\s*",
+        "", question,
+    )
+    name = str(target.get("filename") or "").strip()
+    if name and text.lower().startswith(name.lower()):
+        rest = text[len(name):]
+    else:
+        match = _ORDINAL_FILE_RE.match(text) or _EN_ORDINAL_FILE_RE.match(text)
+        if not match:
+            return question
+        rest = text[match.end():]
+    rest = rest.strip(" \t\r\n，,。.；;！!、?？")
+    return "" if rest in ("一下", "吧", "一下吧") else rest
 
 
 def resolve_question_targets(

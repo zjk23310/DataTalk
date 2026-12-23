@@ -2,9 +2,9 @@
 
 ## 当前进度
 
-`datatalk.agent_planner.plan_analysis` 根据问题和 `TableSchema` 让模型提出最多五步有序计划，并校验工具、字段、类型、步骤顺序与参数；需要时返回澄清。规划器只输出计划、不读取 CSV；执行由 `datatalk.agent_executor.execute_plan` 实现，已支持单表明细 `select`，以及 `filter`、`calculate_duration`（时间差）、`aggregate`、`sort` 和 `limit`；`aggregate` 支持 `sum/avg/count/max/min/distinct_count`，详见 [执行器接口](agent-executor.md)。**两者已由 `datatalk.agent_api` 通过 `POST /api/agent/questions` 串联接入（见 [接口草案](api-draft.md)）；旧 `/api/questions` 保持不变，也未实现多表比较或预测。**
+`datatalk.agent_planner.plan_analysis` 根据问题和 `TableSchema` 让模型提出最多五步有序计划，并校验工具、字段、类型、步骤顺序与参数；需要时返回澄清。规划器只输出计划、不读取 CSV；执行由 `datatalk.agent_executor.execute_plan` 实现，已支持单表明细 `select`，以及 `filter`、`calculate_duration`（时间差）、`aggregate`、`sort` 和 `limit`；`aggregate` 支持 `sum/avg/count/max/min/distinct_count`，详见 [执行器接口](agent-executor.md)。历史会话入口可向计划器传入一个服务端构建的紧凑 `context`，用于会话级连续追问；旧 `/api/agent/questions` 不传上下文。**两者已由 `datatalk.agent_api` 通过 `POST /api/agent/questions` 串联接入（见 [接口草案](api-draft.md)）；旧 `/api/questions` 保持不变，也未实现多表比较或预测。**
 
-仅发送用户问题、表名和字段名/类型，不发送 CSV 行或查询结果；问题和字段名本身也可能敏感。模型结果是建议，即使计划通过校验也不能证明数据含义或最终结果正确。
+仅发送用户问题、表名和字段名/类型；历史会话连续追问时额外发送一个选中上下文的紧凑摘要（上一轮问题、计划、筛选和已确认口径，以及可选的单个结果值 `result_reference`）。不发送 CSV 行、完整查询结果或全部历史消息；问题和字段名本身也可能敏感。模型结果是建议，即使计划通过校验也不能证明数据含义或最终结果正确。
 
 ## 通用工具及数据流
 
@@ -17,7 +17,7 @@
 
 | 工具 | 输入参数 | 输出语义 |
 | --- | --- | --- |
-| `filter` | `field`, `operator`（`eq/ne/gt/gte/lt/lte`）, `value` | 保留列，只保留符合条件的行；筛选值须出现在用户原问题中 |
+| `filter` | `field`, `operator`（`eq/ne/gt/gte/lt/lte`）, `value` | 保留列，只保留符合条件的行；筛选值须出现在用户原问题、可信上下文的同字段已有筛选，或服务端 `result_reference` 中 |
 | `select` | `fields`（1–20 个不重复真实列） | 明细查询的输出字段；输出字段空间只保留所选列 |
 | `calculate_duration` | `start`, `end` | 新增数值列 `duration_seconds` 和日期列 `duration_date`，起止列不同且不能与已有列冲突；需要时区、跨天、重叠和展示单位确认 |
 | `aggregate` | `measure`, `operation`（`sum/avg/count/max/min/distinct_count`）, `group_by`, `measure_kind`（`duration/other`） | 最多 3 个分组列和 `value` 列；`count` 统计该字段非空记录数，`distinct_count` 统计该字段非空且去重后的值数；`max/min` 只接受数值或日期字段 |
@@ -70,7 +70,7 @@
 
 明细查询要求至少一个 `select` 字段，且不能与 `aggregate` 或 `calculate_duration` 组合；聚合查询要求 `sum/avg` 使用数值字段，`max/min` 使用数值或日期字段，文本字段不会推断自然顺序。`count` 与 `distinct_count` 分别统计非空记录数和去重后的非空值数。问“人数/多少种/去重”时，规划器要求使用 `distinct_count`，并在问题缺少可唯一标识个体或类别的字段时由模型返回 `unsupported` 说明缺少的信息。问“最高的 N 天/日期”时优先按日期字段分组取 `max/min`，避免把记录数当作天数。
 
-目前尚未实现别名归一、日期范围推断和额外确认值的引用。
+历史会话中的筛选值来源由服务端区分当前问题、继承上下文和服务端解析的结果值；模型不能凭自身知识新增筛选值。当前仍未实现别名归一、完整日期范围推断和任意历史确认值的引用。
 
 ## A 与 B 的接口分工
 
@@ -86,7 +86,7 @@
 
 使用已有时长列做求和、均值、最大值或最小值时，基于字段/问题的有限提示和 `measure_kind` 分别请求 `input_unit`（原始单位）和 `output_unit`（输出单位），不能保证覆盖所有表达；`count/distinct_count` 不询问单位。起止时间按顺序确认 `timezone`、`cross_day`、`overlap` 和 `unit`（输出单位）；时区当前仅 UTC 与 Asia/Shanghai。
 
-澄清时返回的 `pending_plan` 是内部状态，服务端应绑定同一用户、文件版本、原问题与会话并设置过期，**不能相信客户端提交的计划或确认状态**。再次调用 `plan_analysis` 时传入服务端保存的 `pending_plan` 和用户实际选择的 `confirmed`；每次重新检查计划。当前最小 HTTP 接口 `POST /api/agent/questions` 在单进程内存中保存这些状态，令牌 15 分钟过期；尚未实现持久化、多用户身份隔离和跨进程状态。
+澄清时返回的 `pending_plan` 是内部状态，服务端应绑定同一用户、文件版本、原问题与会话并设置过期，**不能相信客户端提交的计划或确认状态**。再次调用 `plan_analysis` 时传入服务端保存的 `pending_plan` 和用户实际选择的 `confirmed`；每次重新检查计划。历史会话还会传入该轮绑定的 `context`：与当前时长字段/指标匹配的已确认输入/输出单位或时区/跨天/重叠/单位会复用，问题明确改变单位时覆盖对应项，不再重复询问。当前最小 HTTP 接口 `POST /api/agent/questions` 在单进程内存中保存这些状态，令牌 15 分钟过期；尚未实现持久化、多用户身份隔离和跨进程状态；历史会话的澄清状态持久化在 SQLite。
 
 ## 本地调用
 

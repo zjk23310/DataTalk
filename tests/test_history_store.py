@@ -130,6 +130,29 @@ def test_legacy_session_without_session_files_row_is_migrated(tmp_path):
     assert count == 1
 
 
+def test_legacy_database_without_context_columns_is_migrated(tmp_path):
+    store, session_id = _store_with_session(tmp_path)
+    message_id = store.add_message(session_id, "已完成订单的订单金额合计是多少？")
+    store.update_message_success(message_id, session_id, {
+        "status": "success", "columns": ["value"], "rows": [[10]],
+        "sql": "SELECT 1", "source": "sample_sales.csv", "message": "",
+    }, {})
+    with sqlite3.connect(tmp_path / "history.sqlite3") as connection:
+        connection.execute("ALTER TABLE sessions DROP COLUMN current_context_message_id")
+        for name in ("file_id", "context_json", "question_context_json"):
+            connection.execute(f"ALTER TABLE messages DROP COLUMN {name}")
+
+    reopened = HistoryStore(tmp_path)
+    detail = reopened.get_session(session_id)
+    assert detail["context"] is None
+    message = detail["messages"][0]
+    assert message["status"] == "success"
+    assert message["file_id"] is None
+    assert message["context"] is None
+    assert message["context_used"] is None
+    assert reopened.get_current_context(session_id) is None
+
+
 def test_store_supports_two_files_and_detach_second(tmp_path):
     store, session_id = _store_with_session(tmp_path)
     time_data = parse_csv("sample_time.csv", TIME)

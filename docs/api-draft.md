@@ -182,7 +182,7 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 
 - 默认数据目录为项目根目录下的 `uploads/`，可用环境变量 `DATATALK_DATA_DIR` 覆盖。目录及 SQLite 文件已加入 `.gitignore`，不要提交真实用户数据文件、上传文件或数据库。
 - 原始 CSV / Excel 保存为 `uploads/files/<file_id>.csv` 或 `<file_id>.xlsx`，SQLite 数据库为 `uploads/history.sqlite3`，原始文件内容不存入 SQLite。
-- SQLite 保存 `files`（文件名、SHA-256、大小、行数、列和警告，以及文件格式、已选工作表和可用工作表列表）、`sessions`（会话标题、主文件 `file_id`、创建/更新时间）、`session_files`（会话与最多 20 个数据表的关联、position 和主/副角色）和 `messages`（问题、状态、待确认状态、累计确认、计划、最终结果、错误）。`sessions.file_id` 继续作为第一份/主文件兼容字段；旧数据库启动时会自动补写 `session_files` 主文件关联。`messages` 中保存澄清令牌、待校验计划、选项和过期时间，因此服务重启后仍可继续未完成的澄清。
+- SQLite 保存 `files`（文件名、SHA-256、大小、行数、列和警告，以及文件格式、已选工作表和可用工作表列表）、`sessions`（会话标题、主文件 `file_id`、当前有效上下文消息 `current_context_message_id`、创建/更新时间）、`session_files`（会话与最多 20 个数据表的关联、position 和主/副角色）和 `messages`（问题、状态、待确认状态、累计确认、计划、文件标识、上下文快照、该轮使用的上下文、最终结果、错误）。`sessions.file_id` 继续作为第一份/主文件兼容字段；旧数据库启动时会自动补写 `session_files` 主文件关联和上下文相关列。`messages` 中保存澄清令牌、待校验计划、选项和过期时间，因此服务重启后仍可继续未完成的澄清。
 - `/api/files` 上传成功时仍返回原响应；同时把原始数据文件和文件元数据写入历史存储。上传失败或持久化失败不会替换当前内存文件。
 - 服务重启后，会话列表、详情和历史结果从 SQLite 读取，多份数据表的关联和文件状态都会恢复；继续提问时根据所选数据表的 `file_id` 从磁盘重新载入原始数据文件。若任一文件缺失、大小变化或 SHA-256 不一致，不会用同名文件顶替，并在 `files`/`files_message` 中明确提示。
 
@@ -253,7 +253,7 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 
 `GET /api/sessions/{session_id}`
 
-返回会话、`files`（1 至 2 份）、兼容字段 `file`（主文件）和消息列表。每个消息包含 `message_id`、原问题、`status`（`pending` / `clarification_required` / `success` / `error`）、`clarification`、累计已确认项 `confirmed`、`result` 或 `error`。重新打开会话可回看问题、确认口径、结果列/行、SQL 和来源。
+返回会话、`files`（1 至 20 份）、兼容字段 `file`（主文件）、当前有效上下文 `context`（可为 `null`）和消息列表。每个消息包含 `message_id`、原问题、`status`（`pending` / `clarification_required` / `success` / `error`）、`file_id`、`clarification`、累计已确认项 `confirmed`、`result` 或 `error`，以及 `context`（该消息成功后产生的上下文快照）和 `context_used`（该轮使用的父上下文/引用关系，可含服务端解析的 `result_reference`）。重新打开会话可回看问题、确认口径、结果列/行、SQL 和来源。
 
 - 任一文件缺失或损坏时仍返回 HTTP 200；该文件的 `available=false`、`message` 给出提示，顶层 `files_available=false`、`files_message` 汇总提示；历史结果不受影响。
 - 会话不存在返回 404 `INVALID_ARGUMENT`。
@@ -292,13 +292,54 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 ```
 
 - 请求体不允许额外字段，客户端不能提交 `plan`、`pending_plan`、`confirmed` 等；计划、累计选择和选项均由服务端从 SQLite 读取。
-- 成功响应与 Agent 接口一致，并额外包含 `message_id`。澄清响应包含 `clarification_id` 和 `expires_at`。业务错误以 HTTP 200 返回 `{"status":"error","code":"...","message":"..."}`，非 2xx 错误使用统一错误 JSON。
-- 服务重启后可继续同一会话的新问题，也可继续未过期的待确认澄清（计划和累计选择已持久化）。
-- 普通单表 Agent 问题使用主文件；明确的比较请求先询问记录数或同名数值列合计，再分别计算各数据表。
+- 普通连续追问沿用原请求格式：`{"question":"再按销售地区统计"}`，服务端读取当前 `context`。成功响应通常包含原有 `status/columns/rows/sql/source/message/plan/clarifications`，并新增 `context`（当前分析快照）。成功单表响应的 `context` 包含 `filters`、`filter_sources`、`metric`、`group_by`、`limit`、`confirmed`、`relation`、`parent_message_id`、`referenced_message_id` 等。
+- 服务端对筛选值做来源校验：只接受当前问题、可信上下文中的同一字段筛选、或服务端解析的 `result_reference`；模型不能自行新增筛选值。已确认的时长单位等只在数据源和口径相关时继承。
+- 自然语言明确指定文件名或“第 N 张表”时优先于请求中的 `file_id`。纯切换恢复目标表最近一次成功分析。切表同时追问（如“换回第一张表，再按销售地区统计”）会在该表的分析上应用新要求。未指定表时按当前上下文及界面选择处理。同名文件需用表序号消歧，序号越界返回 HTTP 400 `INVALID_ARGUMENT`。完整规则见 [A 模块上下文](A-conversation-context.md)。
+- 会话支持数据概览、环比同比、变化贡献和下钻。依次提交 `{"question":"按月统计已完成订单销售额"}`、`{"question":"2月环比"}`、`{"question":"哪些商品类别贡献最大？"}` 和 `{"question":"只看食品，按地区下钻"}` 即可连续分析。缺少月份、比较方式或维度时，按原有 `clarification_id` 和 `choice` 续答。
+- 成功响应包含 `analysis_action`（`overview/comparison/contribution/drilldown`）、`scope`、`sql_statements`、`warnings` 及 [B 的相应结果字段](B-analysis.md)，同时提供聊天所需的 `source/columns/rows/sql/summary/message/filters`。概览每列一行，对比含基期、本期、变化量和变化率。比例以小数返回，无法计算时为 null。历史快照使用 `context.analysis_action` 和 `context.analysis_scope`，`context.plan` 为 null。客户端无需提交分析计划。直接调用结构化分析接口仍不写入聊天历史。
+- 分析参数不明确时请求澄清或返回 `NOT_ANALYZABLE`。不同历史查询结果的逐项比较仍返回 `OUT_OF_SCOPE`。
 - 比较的澄清选项及文件标识保存在服务端；确认后校验关联与文件内容，再执行各表独立受控只读查询。自动 JOIN 或合并仍不支持。
 - 仅比较主文件内部不同类别、状态或时间范围（如“比较已完成和已取消订单的订单金额”）的普通单表问题仍正常执行；边界判断不会因为问题里出现“比较”二字就一律拒绝。
-- 若任一文件缺失：继续提问返回 404 `INVALID_ARGUMENT`，消息中明确提示具体是第几份数据表及文件名；若文件内容变化或损坏：返回 409 `INVALID_ARGUMENT`。可先移除缺失/损坏的非主文件，再继续分析其余数据表；第一份主文件缺失时需删除会话后重建。失败的提问会作为 `error` 状态保留在历史中，`GET` 详情仍能查看之前的结果。
+- 普通会话问答校验全部关联文件，四项单表深度分析校验目标表。所需文件缺失时返回 404 `INVALID_ARGUMENT`，消息中明确提示具体是第几份数据表及文件名；若文件内容变化或损坏：返回 409 `INVALID_ARGUMENT`。可先移除缺失/损坏的非主文件，再继续分析其余数据表；第一份主文件缺失时需删除会话后重建。失败的提问会作为 `error` 状态保留在历史中，`GET` 详情仍能查看之前的结果，且不会覆盖最后一次成功上下文。
 - 当前不实现把缺失文件重新关联到新上传文件；第一份文件需创建新会话，非主文件需先移除原关联再上传并关联。单用户无鉴权，不做跨用户隔离。
+
+连续追问示例：
+
+```json
+{
+  "question": "再按销售地区统计",
+  "file_id": "可选；服务端会结合当前上下文和自然语言明确指定的表"
+}
+```
+
+成功响应中新增上下文的缩略形式：
+
+```json
+{
+  "status": "success",
+  "columns": ["销售地区", "value"],
+  "rows": [["华南", 644], ["华北", 418], ["华东", 370]],
+  "source": "sample_sales.csv",
+  "sql": "SELECT ...",
+  "message": "",
+  "clarifications": {},
+  "context": {
+    "version": 1,
+    "message_id": "...",
+    "file_id": "...",
+    "filename": "sample_sales.csv",
+    "filters": [{"field": "订单状态", "operator": "eq", "value": "已完成"}],
+    "filter_sources": [{"field": "订单状态", "operator": "eq", "value": "已完成", "source": "inherited"}],
+    "metric": {"field": "订单金额", "operation": "sum", "measure_kind": "other"},
+    "group_by": ["销售地区"],
+    "confirmed": {},
+    "relation": "followup",
+    "parent_message_id": "..."
+  }
+}
+```
+
+结果值引用示例：“刚才最高的那个类别是什么”只返回保存结果中解析出的单值；用于筛选时，模型只收到 `result_reference` 中的字段/值，不收到完整结果行。
 
 #### 7. 删除会话
 
