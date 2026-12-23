@@ -346,6 +346,8 @@ def resolve_result_reference(context: dict, result: dict, request: dict) -> dict
          if isinstance(step, dict) and step.get("tool") == "aggregate"),
         None,
     )
+    if context.get("analysis_action") == "drilldown":
+        aggregate = context["analysis_scope"]
     if not aggregate:
         raise DataError("NOT_ANALYZABLE", "上一次结果不是聚合排名，无法确定性解析第一名。")
     groups = list(aggregate.get("group_by") or [])
@@ -359,7 +361,7 @@ def resolve_result_reference(context: dict, result: dict, request: dict) -> dict
     field = groups[0]
     if field not in columns or not rows:
         raise DataError("NOT_ANALYZABLE", "上一次查询结果为空或缺少分组列，无法解析第一名。")
-    value_column = "value" if "value" in columns else columns[-1]
+    value_column = columns[-1]
     if value_column not in columns:
         raise DataError("NOT_ANALYZABLE", "上一次查询结果缺少指标列，无法解析第一名。")
     field_index = columns.index(field)
@@ -397,31 +399,6 @@ def resolve_result_reference(context: dict, result: dict, request: dict) -> dict
 
 
 def unsupported_context_request(question: str) -> str | None:
-    """Return a clear limitation instead of guessing for B-only analyses."""
-    if re.search(
-        r"(?:环比|同比|比[^，。？?]{0,12}?(?:月|年)[^，。？?]{0,12}?(?:增长|下降|增加|减少|高|低)|"
-        r"增长了多少|下降了多少)",
-        question,
-    ):
-        return (
-            "当前对话入口尚未接入 B 模块的环比/同比、期间增长计算，不能凭空推断；"
-            "请使用结构化分析接口 /api/sessions/{session_id}/analysis/comparison，"
-            "或把需要的月份范围明确为单表筛选条件。"
-        )
-    if re.search(r"贡献(?:最大|最高|最多|率|分析)|哪些[^，。？?]{0,12}?贡献", question):
-        return (
-            "当前对话入口尚未接入 B 模块的变化贡献分析，不能把普通排名当作贡献结果；"
-            "请使用 /api/sessions/{session_id}/analysis/contribution。"
-        )
-    if re.search(
-        r"(?:按|改成|改为|换成|再按|使用)?(?:月份|按月|月度|每月)"
-        r"[^，。？?]{0,10}?(?:统计|分析|汇总|分组|看|查看)|按月份",
-        question,
-    ):
-        return (
-            "当前对话入口尚未接入 B 模块的按月分组下钻，不能用按日分组结果冒充按月结果；"
-            "请使用 /api/sessions/{session_id}/analysis/drilldown，或先明确按原始日期列分组。"
-        )
     if re.search(
         r"(?:和|与|跟|同)?(?:上一次|上次|之前的?)(?:的)?(?:统计)?(?:结果|分析)"
         r"[^，。？?]{0,8}?(?:进行)?(?:比较|对比)|"

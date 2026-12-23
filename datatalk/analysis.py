@@ -150,6 +150,17 @@ class Analysis:
             raise DataError("NO_SUCH_FIELD", "指定字段不存在，请根据所选数据表的列名重新选择。")
         return self.types[field]
 
+    def available_months(self, field: str) -> list[str]:
+        """Resolve a partial month locally, on the same snapshot and query budget."""
+        if self._kind(field) != "date":
+            _invalid("请选择日期字段。")
+        column = _identifier(field)
+        rows = self._run(
+            f"SELECT DISTINCT CAST(DATE_TRUNC('month', {column}) AS DATE) "
+            f"FROM sales WHERE {column} IS NOT NULL ORDER BY 1 DESC"
+        )
+        return [row[0][:7] for row in rows]
+
     def _metric(self, request: MetricInput):
         if request.measure is None:
             if request.operation != "count":

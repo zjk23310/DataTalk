@@ -111,7 +111,7 @@ curl.exe -X POST http://127.0.0.1:8000/api/sessions/<session_id>/questions `
 
 多份数据表均含 `Name` 和 `Duration` 且时长为 `时:分:秒` 时，可按 `Process` 或 `Name` 分组比较各文件的应用使用时长，结果包含各文件累计值及相对第一份的差值。该路径使用本地计算，不生成 SQL，不合并重叠记录，也不能推断变化原因。
 
-多表比较本身当前仍不支持字段映射、筛选、分组、平均值、跨表 JOIN 或自动单位转换；选择记录数或合计不表示其他指标已经实现。意图识别基于有限规则，不保证识别所有表达；未识别的单表问题可能仍被当作默认主文件新问题，请核对结果来源。会话级连续追问、历史引用和上下文修改使用单表 Agent 计划，详见 [A 模块上下文](A-conversation-context.md)。
+多表比较本身当前仍不支持字段映射、筛选、分组、平均值、跨表 JOIN 或自动单位转换；选择记录数或合计不表示其他指标已经实现。意图识别基于有限规则，不保证识别所有表达；未识别的单表问题可能仍被当作默认主文件新问题，请核对结果来源。单表连续追问、历史引用和上下文修改支持 Agent 计划和 B 的结构化分析范围，详见 [A 模块上下文](A-conversation-context.md)。
 
 ## 重启与文件异常
 
@@ -134,7 +134,7 @@ curl.exe -X POST http://127.0.0.1:8000/api/sessions/<session_id>/questions `
 - `tests/test_history_store.py`：SQLite/原始文件跨 reopen 持久化、待确认消息恢复、文件缺失/哈希变化、共享文件删除策略、旧数据库 `session_files` 迁移、多文件关联/移除、20 个数据表上限与主文件保护、跨会话共享文件的删除。
 - `tests/test_session_api.py`：上传持久化、会话列表/详情、问题结果持久化、连续澄清在服务重启后继续、重启后新提问、文件缺失提示、内容变化检测、删除会话、拒绝客户端计划字段、多文件关联与查看、重启后多文件恢复、非主文件缺失提示与移除恢复、重复/缺失文件拒绝、主文件不可移除、多文件会话删除清理、多表比较口径确认、各文件分别统计和计划器未调用、指定数据表提问、普通单表提问与主文件内部比较仍成功。
 - `tests/test_session_boundary.py`：旧双文件问题边界函数，以及新增的按文件名/序号/`file_id` 解析分析目标和多表比较意图的规则。
-- `tests/test_conversation_context.py`、`tests/test_session_context.py`：上下文快照、继承/修改/重置、历史引用与歧义、结果值引用、长会话、会话隔离与重启恢复、多文件切换、澄清不覆盖、文件变化/删除、B 专用意图限制、同名文件与筛选值来源。详见 [A 模块上下文](A-conversation-context.md#10-测试方法与实际结果)。
+- `tests/test_conversation_context.py`、`tests/test_session_context.py`：上下文快照、继承/修改/重置、历史引用与歧义、结果值引用、长会话、会话隔离与重启恢复、多文件切换、澄清不覆盖、文件变化/删除、Agent 转入月度分析、同名文件与筛选值来源。详见 [A 模块上下文](A-conversation-context.md#10-测试方法与实际结果)。
 
 当前后端测试使用临时 `DATATALK_DATA_DIR`，不会在仓库中生成 SQLite 数据库或上传文件。前端测试在 `frontend/` 运行 `npm test`；运行 `npm run build` 验证类型和构建。
 

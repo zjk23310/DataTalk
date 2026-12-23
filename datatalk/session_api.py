@@ -10,6 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .agent_executor import execute_plan
 from .agent_planner import PlanValidationError, plan_analysis, validate_plan
+from .analysis_api import check_result_size
+from .analysis_dialog import ChoiceRequired, action_for, analysis_context, answer_analysis
 from .config import load_config
 from .conversation_context import (
     analyze_relation,
@@ -378,11 +380,23 @@ def _choose_context(session_id: str, session: dict, request: SessionQuestionRequ
         "reset_only": relation_info["reset_only"], "target_file_id": targets[0],
         "used_context": None, "parent_context": None, "scope": "full",
         "referenced_message_id": None, "direct": False, "file_switch_only": False,
-        "context_relation": "standalone",
+        "context_relation": "standalone", "intent_text": intent_text,
     }
     if relation_info["reset_only"]:
         result["target_file_id"] = explicit[0]["file_id"] if len(explicit) == 1 else targets[0]
         result["context_relation"] = "reset"
+        return result
+
+    if re.fullmatch(r"(?:返回|回到|退回)上一(?:层|级)[。！!？?]?", intent_text):
+        parent_id = (base or {}).get("drill_parent_id")
+        previous = next((c for c in histories if c["message_id"] == parent_id), None)
+        if not previous or previous["file_id"] != base["file_id"]:
+            raise DataError("NOT_ANALYZABLE", "当前没有可返回的上一级下钻分析。")
+        result.update({
+            "relation": "history", "target_file_id": previous["file_id"], "used_context": previous,
+            "parent_context": previous, "referenced_message_id": previous["message_id"],
+            "context_relation": "history", "direct": True,
+        })
         return result
 
     if explicit and not intent_text:
@@ -422,10 +436,10 @@ def _choose_context(session_id: str, session: dict, request: SessionQuestionRequ
         })
         return result
 
-    if relation == "followup" and base is not None:
+    if base and (relation == "followup" or action_for(intent_text, base)):
         result.update({
             "target_file_id": base["file_id"], "used_context": base,
-            "parent_context": base, "context_relation": "followup",
+            "parent_context": base, "context_relation": "followup", "relation": "followup",
         })
         return result
     return result
@@ -536,6 +550,39 @@ def _apply_result_reference(session_id: str, session: dict, request: SessionQues
     return None
 
 
+def _analysis_turn(session, store, message_id, question, wrapper, action, answers, *, replay=False):
+    """Bind analysis and any outstanding choices to the original session, file and parent."""
+    session_id = session["session_id"]
+    file_id = wrapper["target_file_id"]
+    try:
+        record = next((f for f in session["files"] if f["file_id"] == file_id), None)
+        if not record:
+            raise DataError("INVALID_ARGUMENT", "分析依赖的数据表已移除，请重新提问。", 409)
+        _, text = strip_reset(question)
+        text = after_file_switch(text, record)
+        try:
+            result = answer_analysis(session_id, file_id, text, action, wrapper, answers, replay=replay)
+        except ChoiceRequired as choice:
+            return _process_plan_result(session_id, message_id, file_id, {
+                "status": "clarification_required", "id": choice.key,
+                "question": choice.prompt, "options": choice.options,
+                "pending_plan": {"kind": "session_analysis", "action": action},
+            }, answers, store, question=question, question_context=wrapper)
+        context = analysis_context(result, message_id, question, wrapper, answers)
+        if action == "drilldown":
+            # Replaying a level must preserve its original path.
+            parent = wrapper.get("parent_context") or {}
+            context["drill_parent_id"] = parent.get("drill_parent_id" if replay else "message_id")
+        result.update(message_id=message_id, context=context, clarifications=answers)
+        check_result_size(result)
+        store.update_message_success(message_id, session_id, result, answers, context=context, file_id=file_id)
+        return result
+    except Exception as exc:
+        if isinstance(exc, DataError) and exc.code == "NOT_ANALYZABLE":
+            return _business_error(message_id, session_id, exc.code, exc.message, store, answers)
+        return _handle_flow_exception(exc, message_id=message_id, session_id=session_id, answers=answers, store=store)
+
+
 def _ask_initial(session_id: str, session: dict, request: SessionQuestionRequest, store) -> dict:
     question = (request.question or "").strip()
     message_id = store.add_message(session_id, question)
@@ -631,10 +678,15 @@ def _ask_initial(session_id: str, session: dict, request: SessionQuestionRequest
             "已切换当前数据表；该表没有可恢复的历史分析，请告诉我需要统计什么。",
         )
 
+    parent = selection.get("parent_context") or {}
+    action = (parent.get("analysis_action") if selection["direct"]
+              else action_for(selection["intent_text"], selection.get("used_context")))
     try:
-        direct_reference = _apply_result_reference(
-            session_id, session, request, question, selection, store, message_id,
-        )
+        direct_reference = None
+        if action != "contribution" and not selection["direct"]:
+            direct_reference = _apply_result_reference(
+                session_id, session, request, question, selection, store, message_id,
+            )
     except DataError as exc:
         store.update_message_error(message_id, session_id, exc.code, exc.message, answers=answers)
         raise
@@ -655,6 +707,12 @@ def _ask_initial(session_id: str, session: dict, request: SessionQuestionRequest
         selection["used_context"] is not None or selection["relation"] in ("followup", "history")
     ):
         return _business_error(message_id, session_id, "OUT_OF_SCOPE", limitation, store, answers)
+    if action:
+        return _analysis_turn(session, store, message_id, question, wrapper, action, answers,
+                              replay=selection["direct"])
+    if parent.get("analysis_action") in ("comparison", "contribution", "drilldown"):
+        return _business_error(message_id, session_id, "NOT_ANALYZABLE",
+                               "请指定要继续分析的月份、比较方式或下钻维度，或提出完整的新问题。", store, answers)
     try:
         _ensure_session_files(session, store)
         file_id, file_record = _load_and_activate(session, store, target_file_id)
@@ -728,6 +786,9 @@ def _ask_followup(session_id: str, session: dict, request: SessionQuestionReques
         )
         raise DataError("INVALID_ARGUMENT", "澄清状态无效，请重新提问。", 400)
     answers = {**message["answers"], rule_id: request.choice}
+    if pending_plan.get("kind") == "session_analysis":
+        return _analysis_turn(session, store, message["message_id"], message["question"],
+                              message["context_used"], pending_plan["action"], answers)
     if pending_plan.get("kind") == "application_duration_comparison":
         try:
             _ensure_session_files(session, store, pending_plan.get("file_ids"))

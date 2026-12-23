@@ -295,10 +295,12 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 - 普通连续追问沿用原请求格式：`{"question":"再按销售地区统计"}`，服务端读取当前 `context`。成功响应通常包含原有 `status/columns/rows/sql/source/message/plan/clarifications`，并新增 `context`（当前分析快照）。成功单表响应的 `context` 包含 `filters`、`filter_sources`、`metric`、`group_by`、`limit`、`confirmed`、`relation`、`parent_message_id`、`referenced_message_id` 等。
 - 服务端对筛选值做来源校验：只接受当前问题、可信上下文中的同一字段筛选、或服务端解析的 `result_reference`；模型不能自行新增筛选值。已确认的时长单位等只在数据源和口径相关时继承。
 - 自然语言明确指定文件名或“第 N 张表”时优先于请求中的 `file_id`。纯切换恢复目标表最近一次成功分析。切表同时追问（如“换回第一张表，再按销售地区统计”）会在该表的分析上应用新要求。未指定表时按当前上下文及界面选择处理。同名文件需用表序号消歧，序号越界返回 HTTP 400 `INVALID_ARGUMENT`。完整规则见 [A 模块上下文](A-conversation-context.md)。
-- 当前对话入口未接入 B 的环比/同比、变化贡献、按月分组/下钻和历史结果逐项比较；这些连续追问返回 `OUT_OF_SCOPE`，不会让模型编造结果。B 的结构化接口保持原样。
+- 会话支持数据概览、环比同比、变化贡献和下钻。依次提交 `{"question":"按月统计已完成订单销售额"}`、`{"question":"2月环比"}`、`{"question":"哪些商品类别贡献最大？"}` 和 `{"question":"只看食品，按地区下钻"}` 即可连续分析。缺少月份、比较方式或维度时，按原有 `clarification_id` 和 `choice` 续答。
+- 成功响应包含 `analysis_action`（`overview/comparison/contribution/drilldown`）、`scope`、`sql_statements`、`warnings` 及 [B 的相应结果字段](B-analysis.md)，同时提供聊天所需的 `source/columns/rows/sql/summary/message/filters`。概览每列一行，对比含基期、本期、变化量和变化率。比例以小数返回，无法计算时为 null。历史快照使用 `context.analysis_action` 和 `context.analysis_scope`，`context.plan` 为 null。客户端无需提交分析计划。直接调用结构化分析接口仍不写入聊天历史。
+- 分析参数不明确时请求澄清或返回 `NOT_ANALYZABLE`。不同历史查询结果的逐项比较仍返回 `OUT_OF_SCOPE`。
 - 比较的澄清选项及文件标识保存在服务端；确认后校验关联与文件内容，再执行各表独立受控只读查询。自动 JOIN 或合并仍不支持。
 - 仅比较主文件内部不同类别、状态或时间范围（如“比较已完成和已取消订单的订单金额”）的普通单表问题仍正常执行；边界判断不会因为问题里出现“比较”二字就一律拒绝。
-- 若任一文件缺失：继续提问返回 404 `INVALID_ARGUMENT`，消息中明确提示具体是第几份数据表及文件名；若文件内容变化或损坏：返回 409 `INVALID_ARGUMENT`。可先移除缺失/损坏的非主文件，再继续分析其余数据表；第一份主文件缺失时需删除会话后重建。失败的提问会作为 `error` 状态保留在历史中，`GET` 详情仍能查看之前的结果，且不会覆盖最后一次成功上下文。
+- 普通会话问答校验全部关联文件，四项单表深度分析校验目标表。所需文件缺失时返回 404 `INVALID_ARGUMENT`，消息中明确提示具体是第几份数据表及文件名；若文件内容变化或损坏：返回 409 `INVALID_ARGUMENT`。可先移除缺失/损坏的非主文件，再继续分析其余数据表；第一份主文件缺失时需删除会话后重建。失败的提问会作为 `error` 状态保留在历史中，`GET` 详情仍能查看之前的结果，且不会覆盖最后一次成功上下文。
 - 当前不实现把缺失文件重新关联到新上传文件；第一份文件需创建新会话，非主文件需先移除原关联再上传并关联。单用户无鉴权，不做跨用户隔离。
 
 连续追问示例：

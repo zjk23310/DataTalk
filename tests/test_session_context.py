@@ -517,18 +517,53 @@ def test_context_filter_source_cannot_add_unverified_value_or_lose_last_success(
     assert detail["messages"][-1]["status"] == "error"
 
 
-@pytest.mark.parametrize("question", [
-    "2月比1月增长了多少？",
-    "哪些商品类别贡献最大？",
-    "和上一次的统计结果进行比较。",
-    "将刚才按地区分析的结果改成按月份分析。",
-])
-def test_b_only_or_historical_result_comparison_requests_are_explicit_limits(client, question):
+def test_agent_aggregate_continues_into_monthly_comparison_and_contribution(client):
+    fid = upload(client, "sample_sales.csv", SALES)["file_id"]
+    sid = session(client, [fid])
+    first, _ = ask(client, sid, "统计已完成订单各地区的销售总额。",
+                   plan(completed(), aggregate(group_by=["销售地区"])), file_id=fid)
+    monthly, model = ask(client, sid, "将刚才按地区分析的结果改成按月份分析。")
+    model.assert_not_called()
+    assert monthly["context"]["parent_message_id"] == first["message_id"]
+    assert monthly["columns"] == ["订单日期", "value"]
+    assert dict(monthly["rows"])["2026-02-01"] == 540
+    compared, model = ask(client, sid, "2月比1月增长了多少？")
+    model.assert_not_called()
+    assert compared["scope"]["comparison"] == "mom"
+    assert compared["scope"]["filters"] == done_filters()
+    assert compared["change"] == 292
+    split, model = ask(client, sid, "哪些商品类别贡献最大？")
+    model.assert_not_called()
+    assert split["rows"][0] == ["食品", 160, 320, 160, pytest.approx(160 / 292)]
+    assert sum(row[3] for row in split["rows"]) == compared["change"]
+
+
+@pytest.mark.parametrize("end,valid", [("2026-02-28", True), ("2026-02-20", False)])
+def test_comparison_inherits_only_whole_month_from_agent_date_range(client, end, valid):
+    fid = upload(client, "orders.csv", SALES)["file_id"]
+    sid = session(client, [fid])
+    first, _ = ask(client, sid, f"统计2026-02-01至{end}的已完成订单金额合计", plan(
+        completed(), student_filter("订单日期", "2026-02-01", "gte"),
+        student_filter("订单日期", end, "lte"), aggregate(group_by=[]),
+    ))
+    assert first["status"] == "success"
+    result, model = ask(client, sid, "环比呢？")
+    model.assert_not_called()
+    if valid:
+        assert result["change"] == 292
+        assert result["scope"]["month"] == "2026-02"
+        assert result["scope"]["filters"] == done_filters()
+    else:
+        assert result["code"] == "NOT_ANALYZABLE"
+        assert client.get(f"/api/sessions/{sid}").json()["context"] == first["context"]
+
+
+def test_historical_result_comparison_is_still_an_explicit_limit(client):
     fid = upload(client, "sample_sales.csv", SALES)["file_id"]
     sid = session(client, [fid])
     first, _ = ask(client, sid, "统计已完成订单各商品类别的销售总额。",
                    plan(completed(), aggregate(), sort_desc()), file_id=fid)
-    limited, model = ask(client, sid, question, None, file_id=fid)
+    limited, model = ask(client, sid, "和上一次的统计结果进行比较。", file_id=fid)
     assert limited["status"] == "error"
     assert limited["code"] == "OUT_OF_SCOPE"
     assert model.call_count == 0
