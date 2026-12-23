@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { askHistory, attachHistoryFile, createHistory, getHistory, listHistory } from './history';
+import { askHistory, attachHistoryFile, createHistory, deleteHistory, getHistory, listHistory } from './history';
 
 afterEach(() => vi.unstubAllGlobals());
 describe('history API', () => {
@@ -31,5 +31,13 @@ describe('history API', () => {
     expect(list.ok && list.data.sessions[0].session_id).toBe('s');
     const result = await getHistory('missing');
     expect(!result.ok && result.error.message).toBe('文件缺失');
+  });
+  it('deletes a session with DELETE', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: 'success' })));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await deleteHistory('s1');
+    expect(result.ok).toBe(true);
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/sessions/s1');
+    expect(fetchMock.mock.calls[0][1].method).toBe('DELETE');
   });
 });

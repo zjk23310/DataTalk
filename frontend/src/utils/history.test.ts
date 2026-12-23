@@ -11,8 +11,26 @@ const session: HistorySession = {
 describe('history restoration', () => {
   it('restores the original question and actionable clarification', () => {
     const items = historyToChat(session);
-    expect(items[0]).toMatchObject({ kind: 'user', text: '总数？' });
-    expect(items[1]).toMatchObject({ kind: 'clarification', sessionId: 's1', clarificationId: 'token', expiredOrCancelled: false });
+    expect(items[0]).toMatchObject({ kind: 'user', text: '总数？', fileId: 'f1' });
+    expect(items[1]).toMatchObject({ kind: 'clarification', sessionId: 's1', clarificationId: 'token', expiredOrCancelled: false, fileId: 'f1' });
+  });
+  it('maps restored messages to their own file_id for per-table display', () => {
+    const multi: HistorySession = {
+      ...session,
+      messages: [
+        { ...session.messages[0], message_id: 'm1', file_id: 'f2' },
+        {
+          message_id: 'm2', question: '第二张表总数？', status: 'success', file_id: null,
+          confirmed: {}, error: null, created_at: '2026-01-01T00:01:00Z', clarification: null,
+          result: { status: 'success', sql: 'SELECT 1', columns: ['value'], rows: [[1]], source: 'test.csv', message: '' },
+        },
+      ],
+    };
+    const items = historyToChat(multi);
+    expect(items[0]).toMatchObject({ kind: 'user', fileId: 'f2' });
+    expect(items[1]).toMatchObject({ kind: 'clarification', fileId: 'f2' });
+    expect(items[2]).toMatchObject({ kind: 'user', fileId: 'f1' });
+    expect(items[3]).toMatchObject({ kind: 'result', fileId: 'f1' });
   });
   it('disables a saved clarification if the file is missing or the token is expired', () => {
     expect(historyToChat({ ...session, file: { ...session.file, available: false } })[1]).toMatchObject({ expiredOrCancelled: true });

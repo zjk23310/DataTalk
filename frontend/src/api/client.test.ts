@@ -1,11 +1,120 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { postAgentQuestion, postQuestion, uploadCsvFile } from './client';
+import { fetchExcelSheets, postAgentQuestion, postQuestion, uploadCsvFile } from './client';
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
 describe('API client', () => {
+  it('passes Excel sheet names through the upload URL query only when provided', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          file_id: 'xlsx-1',
+          filename: 'sales.xlsx',
+          row_count: 2,
+          columns: [{ name: '类别', type: 'string' }],
+          warnings: [],
+          format: 'xlsx',
+          sheet: '汇总 表',
+          sheets: ['数据', '汇总 表'],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const file = new File(['xlsx'], 'sales.xlsx');
+
+    const withSheet = await uploadCsvFile(file, { sheet: '汇总 表' });
+    expect(withSheet.ok).toBe(true);
+    if (withSheet.ok) {
+      expect(withSheet.data.sheet).toBe('汇总 表');
+      expect(withSheet.data.sheets).toEqual(['数据', '汇总 表']);
+    }
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/files?sheet=%E6%B1%87%E6%80%BB%20%E8%A1%A8');
+
+    await uploadCsvFile(file, { sheet: '   ' });
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/files');
+
+    await uploadCsvFile(file);
+    expect(fetchMock.mock.calls[2][0]).toBe('/api/files');
+  });
+
+  it('lists Excel sheets through /api/files/sheets and surfaces inspection errors', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ format: 'xlsx', sheets: ['订单明细', '类别汇总'], default_sheet: '订单明细' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: 'error',
+            code: 'INVALID_ARGUMENT',
+            message: '无法读取 .xlsx 文件，请确认文件未损坏、未加密且为有效的 Excel 工作簿。',
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ format: 'xlsx' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    const file = new File(['xlsx'], 'sample_sales_sheets.xlsx');
+
+    const listed = await fetchExcelSheets(file);
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/files/sheets');
+    expect(fetchMock.mock.calls[0][1].method).toBe('POST');
+    expect(fetchMock.mock.calls[0][1].body).toBeInstanceOf(FormData);
+    expect(listed.ok).toBe(true);
+    if (listed.ok) {
+      expect(listed.data.sheets).toEqual(['订单明细', '类别汇总']);
+      expect(listed.data.default_sheet).toBe('订单明细');
+    }
+
+    const broken = await fetchExcelSheets(file);
+    expect(broken.ok).toBe(false);
+    if (!broken.ok) {
+      expect(broken.error.code).toBe('INVALID_ARGUMENT');
+      expect(broken.error.message).toContain('无法读取 .xlsx');
+    }
+
+    const malformed = await fetchExcelSheets(file);
+    expect(malformed.ok).toBe(false);
+    if (!malformed.ok) {
+      expect(malformed.error.code).toBe('DEPENDENCY_UNAVAILABLE');
+      expect(malformed.error.message).toContain('工作表列表响应格式异常');
+    }
+  });
+
+  it('parses the backend sheet-not-found error message clearly', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            status: 'error',
+            code: 'INVALID_ARGUMENT',
+            message: '工作表「不存在」不存在或不可见。',
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    );
+    const result = await uploadCsvFile(new File(['xlsx'], 'sales.xlsx'), { sheet: '不存在' });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe('INVALID_ARGUMENT');
+      expect(result.error.message).toContain('工作表「不存在」不存在或不可见');
+    }
+  });
+
   it('parses non-2xx JSON error bodies for uploadCsvFile', async () => {
     vi.stubGlobal(
       'fetch',

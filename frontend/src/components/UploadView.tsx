@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -11,6 +11,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type { HistorySummary } from '../api/history';
+import { fetchExcelSheets } from '../api/client';
 import type { ApiErrorResponse, FileInfo } from '../types';
 
 interface UploadViewProps {
@@ -22,7 +23,7 @@ interface UploadViewProps {
   historyError: string | null;
   onRefreshHistory: () => void;
   onOpenHistory: (id: string) => void;
-  onUploadFile: (file: File) => Promise<void>;
+  onUploadFile: (file: File, sheet?: string) => Promise<boolean>;
   onNavigate: (tab: 'overview' | 'chat') => void;
 }
 
@@ -68,6 +69,45 @@ export function UploadView({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const [clientWarning, setClientWarning] = useState<string | null>(null);
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [pendingSheet, setPendingSheet] = useState('');
+  const [pendingSheets, setPendingSheets] = useState<string[] | null>(null);
+  const [sheetsLoading, setSheetsLoading] = useState(false);
+  const [sheetsError, setSheetsError] = useState<string | null>(null);
+  const [sheetsReload, setSheetsReload] = useState(0);
+  const pendingXlsxFile =
+    pendingFile && /\.xlsx$/i.test(pendingFile.name) ? pendingFile : null;
+
+  useEffect(() => {
+    if (!pendingXlsxFile) {
+      setPendingSheets(null);
+      setSheetsLoading(false);
+      setSheetsError(null);
+      return;
+    }
+    let cancelled = false;
+    setPendingSheets([]);
+    setPendingSheet('');
+    setSheetsLoading(true);
+    setSheetsError(null);
+    void fetchExcelSheets(pendingXlsxFile).then((result) => {
+      if (cancelled) {
+        return;
+      }
+      setSheetsLoading(false);
+      if (result.ok) {
+        setPendingSheets(result.data.sheets);
+      } else {
+        setPendingSheets([]);
+        setSheetsError(
+          `${result.error.code}：${result.error.message}${result.error.httpStatus ? `（HTTP ${result.error.httpStatus}）` : ''}`,
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingXlsxFile, sheetsReload]);
 
   const uploadHistory = useMemo(() => {
     const records = new Map<string, UploadHistoryItem>();
@@ -88,6 +128,10 @@ export function UploadView({
     );
   }, [historySessions]);
 
+  const pendingIsXlsx = Boolean(pendingXlsxFile);
+  const sheetSelectDisabled =
+    uploading || sheetsLoading || Boolean(sheetsError) || !(pendingSheets && pendingSheets.length > 0);
+
   const handleSelectedFile = async (file: File | undefined) => {
     if (!file || uploading) {
       return;
@@ -102,7 +146,25 @@ export function UploadView({
         `所选文件大小约 ${(file.size / 1024 / 1024).toFixed(2)} MB，超过 ${MAX_MB} MB 上限；仍可尝试提交以验证服务端拦截，或拆分后重新上传。`,
       );
     }
-    await onUploadFile(file);
+    // 选中文件后先停在待上传面板：Excel 从下拉列表选择工作表，CSV 提示不支持并禁用输入。
+    setPendingFile(file);
+    setPendingSheet('');
+  };
+
+  const confirmPendingUpload = async () => {
+    if (!pendingFile || uploading) {
+      return;
+    }
+    const isXlsx = /\.xlsx$/i.test(pendingFile.name);
+    if (isXlsx && (sheetsLoading || sheetsError)) {
+      return;
+    }
+    const sheet = isXlsx ? pendingSheet.trim() : '';
+    const ok = await onUploadFile(pendingFile, sheet || undefined);
+    if (ok) {
+      setPendingFile(null);
+      setPendingSheet('');
+    }
   };
 
   const onDrop = (event: React.DragEvent<HTMLDivElement>) => {
@@ -213,9 +275,121 @@ export function UploadView({
             <Database size={14} /> 替换新文件会清空上一份查询结果与待确认澄清；上传失败不影响原文件
           </span>
           <span>
-            <FileSpreadsheet size={14} /> Excel 默认读取第一张可见工作表
+            <FileSpreadsheet size={14} /> Excel 默认读取第一张可见工作表，选中 .xlsx 后可指定工作表名称
           </span>
         </div>
+
+        {pendingFile && (
+          <div
+            className="pending-sheet-panel"
+            role="group"
+            aria-label={pendingIsXlsx ? 'Excel 工作表选择' : 'CSV 上传确认'}
+          >
+            <div className="pending-sheet-head">
+              <FileSpreadsheet size={19} className="icon-blue" />
+              <div>
+                <strong>
+                  已选择 {pendingIsXlsx ? 'Excel' : 'CSV'} 文件：{pendingFile.name}
+                </strong>
+                {pendingIsXlsx ? (
+                  <p className="small-text">
+                    已读取工作簿中的可见工作表，请从下拉列表选择；默认读取第一张可见工作表。
+                    一个选定工作表计 1 个数据表配额，可对同一工作簿再次上传并选择其他工作表。
+                  </p>
+                ) : (
+                  <p className="small-text sheet-unsupported-hint" role="note">
+                    <strong>CSV 不支持选择工作表</strong>（CSV 是单表文本格式），工作表名称输入已置灰；
+                    确认后将直接作为一张数据表上传。
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="pending-sheet-row">
+              <label
+                className={
+                  pendingIsXlsx ? 'sheet-field' : 'sheet-field sheet-field-disabled'
+                }
+              >
+                <span>{pendingIsXlsx ? '工作表名称（可选）' : '工作表名称（CSV 不可用）'}</span>
+                {pendingIsXlsx ? (
+                  <select
+                    aria-label="工作表名称"
+                    value={pendingSheet}
+                    disabled={sheetSelectDisabled || uploading}
+                    onChange={(event) => setPendingSheet(event.target.value)}
+                  >
+                    <option value="">
+                      {sheetsLoading
+                        ? '正在读取工作表列表…'
+                        : sheetsError
+                          ? '读取工作表列表失败'
+                          : pendingSheets && pendingSheets.length > 0
+                            ? `默认（首个可见工作表：${pendingSheets[0]}）`
+                            : '默认读取首个可见工作表'}
+                    </option>
+                    {!sheetsLoading &&
+                      !sheetsError &&
+                      (pendingSheets ?? []).map((name) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value=""
+                    disabled
+                    aria-label="工作表名称"
+                    aria-disabled="true"
+                    placeholder="CSV 不支持选择工作表"
+                  />
+                )}
+              </label>
+              <div className="pending-sheet-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={uploading}
+                  onClick={() => {
+                    setPendingFile(null);
+                    setPendingSheet('');
+                  }}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={uploading || (pendingIsXlsx && (sheetsLoading || Boolean(sheetsError)))}
+                  onClick={() => void confirmPendingUpload()}
+                >
+                  {uploading ? <Loader2 size={15} className="spin" /> : <Upload size={15} />}
+                  {uploading
+                    ? '解析中…'
+                    : pendingIsXlsx
+                      ? pendingSheet.trim()
+                        ? '上传所选工作表'
+                        : '上传（读取首个可见工作表）'
+                      : '上传 CSV 文件'}
+                </button>
+              </div>
+            </div>
+            {pendingIsXlsx && sheetsError && (
+              <p className="sheet-inspect-error" role="alert">
+                {sheetsError}{' '}
+                <button
+                  type="button"
+                  className="link-inline"
+                  disabled={uploading}
+                  onClick={() => setSheetsReload((count) => count + 1)}
+                >
+                  重试读取
+                </button>
+              </p>
+            )}
+          </div>
+        )}
 
         {clientWarning && (
           <div className="banner banner-warning" style={{ marginTop: 14 }}>
@@ -267,6 +441,19 @@ export function UploadView({
               <CheckCircle2 size={14} /> 已就绪
             </span>
           </div>
+
+          {currentFile.sheet && (
+            <div className="loaded-sheet-info">
+              <span className="loaded-sheet-current">
+                当前导入工作表：<strong>{currentFile.sheet}</strong>
+              </span>
+              {currentFile.sheets && currentFile.sheets.length > 0 && (
+                <span className="small-text">
+                  工作簿可见工作表：{currentFile.sheets.join('、')}
+                </span>
+              )}
+            </div>
+          )}
 
           {currentFile.warnings.length > 0 && (
             <div className="banner banner-warning" style={{ marginTop: 14 }}>
@@ -366,7 +553,8 @@ export function UploadView({
                     <strong>{item.file.filename}</strong>
                     <span className="small-text">
                       {item.file.row_count.toLocaleString('zh-CN')} 行 ·{' '}
-                      {item.file.columns.length} 列 · {formatUpdatedAt(item.updatedAt)}
+                      {item.file.columns.length} 列
+                      {item.file.sheet ? ` · 工作表 ${item.file.sheet}` : ''} · {formatUpdatedAt(item.updatedAt)}
                     </span>
                     {!item.file.available && (
                       <span className="upload-history-unavailable">

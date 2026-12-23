@@ -1,12 +1,14 @@
 # 接口草案
 
-> 联调版。B 已实现上传（CSV / Excel .xlsx）、取表结构、受控查询、单用户历史会话（SQLite 索引 + 持久化数据文件，多文件与 100 MB/20 个数据表配额）和多表比较；A 已实现最小提问接口、Agent 计划/执行/时长计算；C 已实现电脑网页、差异化图表、历史视图和多表比较。独立月度预测页面、公开预测接口和 Agent 预测流程已移除，预测与回测计算核心保留为内部模块。自动修复和手机网页适配仍待完成。见 [上传验证](B-upload.md)、[查询验证及运行说明](B-query.md)、[历史会话](history-sessions.md) 和 [前端实现](C-frontend.md)。
+> 联调版。B 已实现上传（CSV / Excel .xlsx）、取表结构、受控查询、单用户历史会话（SQLite 索引 + 持久化数据文件，多文件与 100 MB/20 个数据表配额）和多表比较；A 已实现最小提问接口、Agent 计划/执行/时长计算；C 已实现电脑网页、差异化图表、历史视图和多表比较。独立月度预测页面、公开预测接口和 Agent 预测流程已移除，预测与回测计算核心保留为内部模块。自动修复仍由 A 跟进；手机网页适配、Excel 工作表下拉选择、图表点击下钻与深度分析面板已由 C 完成。见 [上传验证](B-upload.md)、[查询验证及运行说明](B-query.md)、[历史会话](history-sessions.md) 和 [前端实现](C-frontend.md)。
 
 > 2026-12-22 需求扩展：同一会话支持多份 CSV / Excel 数据表（单次上传硬上限 100 MB，会话原文件总量不超过 100 MB，最多 20 个数据表），多表分别汇总后比较，不做自动 JOIN。多文件会话、配额、多表比较和 `.xlsx` 导入已实现；Excel 默认读取第一张可见工作表，上传接口可用 `sheet` 参数选择，详见文末“多文件会话、配额与 Excel 导入”。
 
 ## 上传数据（B，已实现）
 
 `POST /api/files` 使用 `multipart/form-data`，只上传一个名为 `file` 的文件。浏览器使用 FormData，交给浏览器生成带 boundary 的 Content-Type。支持 `.csv` 与 `.xlsx`；Excel 可通过查询参数 `sheet` 指定可见工作表，未指定时读取第一张可见工作表。成功为 HTTP 200。以下为样例文件的响应，实际 file_id 每次生成。
+
+前端在选中 `.xlsx` 后会先读取工作表列表：`POST /api/files/sheets` 同样使用 `multipart/form-data` 只上传一个名为 `file` 的 `.xlsx`，返回 `{"format":"xlsx","sheets":["可见工作表名…"],"default_sheet":"第一张可见工作表名"}`。该接口只列可见工作表，不解析数据行、不创建 `file_id`、不写入历史、不替换当前内存文件；损坏、加密或非 `.xlsx` 返回 400 `INVALID_ARGUMENT`，超限返回 413 `RESOURCE_EXCEEDED`。隐藏工作表不会出现在列表中。
 
 ```json
 {

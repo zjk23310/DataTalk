@@ -26,7 +26,27 @@ async function parseJsonSafe(response: Response): Promise<Record<string, unknown
   }
 }
 
-function toApiError(
+function describeValidationDetail(detail: unknown[]): string | null {
+  const parts = detail
+    .map((item) => {
+      if (!item || typeof item !== 'object') {
+        return '';
+      }
+      const record = item as { loc?: unknown; msg?: unknown };
+      const loc = Array.isArray(record.loc)
+        ? record.loc.filter((part) => part !== 'body' && part !== 'query' && part !== 'path').join('.')
+        : '';
+      const msg = typeof record.msg === 'string' ? record.msg : '';
+      if (!msg) {
+        return '';
+      }
+      return loc ? `${loc}：${msg}` : msg;
+    })
+    .filter(Boolean);
+  return parts.length > 0 ? parts.join('；') : null;
+}
+
+export function toApiError(
   payload: Record<string, unknown> | null,
   httpStatus: number,
   fallbackMessage: string,
@@ -39,12 +59,24 @@ function toApiError(
       httpStatus,
     };
   }
-  // FastAPI validation errors return {"detail": ...}
+  // FastAPI validation errors return {"detail": ...}; 422 uses an object list.
   if (payload && payload.detail) {
+    const detail = payload.detail;
+    const message =
+      typeof detail === 'string'
+        ? detail
+        : Array.isArray(detail)
+          ? describeValidationDetail(detail) ?? fallbackMessage
+          : fallbackMessage;
     return {
       status: 'error',
-      code: httpStatus === 413 ? 'RESOURCE_EXCEEDED' : 'INVALID_ARGUMENT',
-      message: typeof payload.detail === 'string' ? payload.detail : fallbackMessage,
+      code:
+        httpStatus === 413
+          ? 'RESOURCE_EXCEEDED'
+          : httpStatus === 408
+            ? 'TIMEOUT'
+            : 'INVALID_ARGUMENT',
+      message,
       httpStatus,
     };
   }
@@ -55,15 +87,17 @@ function toApiError(
         ? 'TIMEOUT'
         : httpStatus === 413
           ? 'RESOURCE_EXCEEDED'
-          : httpStatus >= 500
-            ? 'DEPENDENCY_UNAVAILABLE'
-            : 'INVALID_ARGUMENT',
+          : httpStatus === 403
+            ? 'POLICY_DENIED'
+            : httpStatus >= 500
+              ? 'DEPENDENCY_UNAVAILABLE'
+              : 'INVALID_ARGUMENT',
     message: fallbackMessage,
     httpStatus,
   };
 }
 
-function malformedResponse(httpStatus?: number): ApiErrorResponse {
+export function malformedResponse(httpStatus?: number): ApiErrorResponse {
   return {
     status: 'error',
     code: 'DEPENDENCY_UNAVAILABLE',
@@ -109,18 +143,18 @@ function toErrorResponse(payload: Record<string, unknown>, httpStatus: number): 
   };
 }
 
-interface JsonPostSuccess {
+export interface JsonPostSuccess {
   ok: true;
   payload: Record<string, unknown>;
   httpStatus: number;
 }
 
-interface JsonPostFailure {
+export interface JsonPostFailure {
   ok: false;
   error: ApiErrorResponse;
 }
 
-async function postJsonRequest(
+export async function postJsonRequest(
   endpoint: string,
   body: object,
   timeoutMs: number,
@@ -173,18 +207,27 @@ async function postJsonRequest(
   }
 }
 
+export interface UploadOptions {
+  baseUrl?: string;
+  /** Excel 工作表名称；非空时通过 URL query `?sheet=` 传递，留空读取首个可见工作表。 */
+  sheet?: string;
+}
+
 export async function uploadCsvFile(
   file: File,
-  baseUrl = '',
+  options: UploadOptions | string = {},
 ): Promise<UploadResult | UploadFailure> {
+  const { baseUrl = '', sheet } = typeof options === 'string' ? { baseUrl: options } : options;
   const formData = new FormData();
   formData.append('file', file);
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), UPLOAD_TIMEOUT_MS);
+  const trimmedSheet = typeof sheet === 'string' ? sheet.trim() : '';
+  const endpoint = `${baseUrl}/api/files${trimmedSheet ? `?sheet=${encodeURIComponent(trimmedSheet)}` : ''}`;
 
   try {
-    const response = await fetch(`${baseUrl}/api/files`, {
+    const response = await fetch(endpoint, {
       method: 'POST',
       body: formData,
       signal: controller.signal,
@@ -216,6 +259,85 @@ export async function uploadCsvFile(
           status: 'error',
           code: 'TIMEOUT',
           message: '文件上传超时，请检查文件体积或本地服务状态后重试。',
+        },
+      };
+    }
+    return {
+      ok: false,
+      error: {
+        status: 'error',
+        code: 'DEPENDENCY_UNAVAILABLE',
+        message: '无法连接本地后端服务（127.0.0.1:8000），请先启动 FastAPI 服务。',
+      },
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export interface ExcelSheetList {
+  format?: string;
+  sheets: string[];
+  default_sheet?: string;
+}
+
+export type ExcelSheetListResult = { ok: true; data: ExcelSheetList } | UploadFailure;
+
+export async function fetchExcelSheets(
+  file: File,
+  baseUrl = '',
+): Promise<ExcelSheetListResult> {
+  const formData = new FormData();
+  formData.append('file', file);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(`${baseUrl}/api/files/sheets`, {
+      method: 'POST',
+      body: formData,
+      signal: controller.signal,
+    });
+    const payload = await parseJsonSafe(response);
+    if (!response.ok) {
+      return {
+        ok: false,
+        error: toApiError(payload, response.status, '读取 Excel 工作表列表失败，请检查文件格式与大小。'),
+      };
+    }
+    if (
+      !payload ||
+      !Array.isArray(payload.sheets) ||
+      !payload.sheets.every((sheet) => typeof sheet === 'string')
+    ) {
+      return {
+        ok: false,
+        error: {
+          status: 'error',
+          code: 'DEPENDENCY_UNAVAILABLE',
+          message: '工作表列表响应格式异常，请确认后端版本是否一致。',
+          httpStatus: response.status,
+        },
+      };
+    }
+    const sheets = payload.sheets as string[];
+    return {
+      ok: true,
+      data: {
+        format: typeof payload.format === 'string' ? payload.format : 'xlsx',
+        sheets,
+        default_sheet:
+          typeof payload.default_sheet === 'string' ? payload.default_sheet : sheets[0],
+      },
+    };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return {
+        ok: false,
+        error: {
+          status: 'error',
+          code: 'TIMEOUT',
+          message: '读取 Excel 工作表列表超时，请检查文件或稍后重试。',
         },
       };
     }
