@@ -1,6 +1,6 @@
 # C 模块前端实现与联调验证
 
-2026-12-21 · 分支 `feature/c-agent-frontend` · 技术栈：React 19 + TypeScript + Vite 6 + ECharts 5（2026-12-22 起 `new-feature` 增加 Excel 导入、按数据语义选图并移除月度预测入口）
+2026-12-21 · 分支 `feature/c-agent-frontend` · 技术栈：React 19 + TypeScript + Vite 6 + ECharts 5（2026-12-22 起 `new-feature` 增加 Excel 导入、按数据语义选图并移除月度预测入口；后续增加 Agent 明细查询、最大值/最小值/去重计数和可核对计划步骤）
 
 ## 本地运行方式
 
@@ -66,9 +66,9 @@ cd ..
 | --- | --- | --- |
 | 上传数据 (`UploadView`) | 拖拽/点击选择 CSV / Excel (.xlsx) 文件，使用 `FormData` 提交 `POST /api/files`；Excel 默认读取第一张可见工作表，上传接口支持 `sheet` 参数；展示行数、列数、格式、当前工作表、`warnings` 与字段预览；失败保留上一份文件；右上角问号展开快速开始指南；下方展示历史上传的数据 | `docs/api-draft.md` 上传约定 |
 | 数据概览 (`OverviewView`) | 按 CSV 原始列顺序展示字段名、类型标签（文本/数值/日期）与支持的分析操作；展示最小出站说明 | `docs/scope.md`、`docs/api-draft.md` |
-| 对话分析 (`ChatView`) | Agent/经典模式切换；按当前文件类型推荐问题；消息时间线、模式化加载态、45 秒客户端超时保护；文件类型、范围与模式提示 | `docs/plan.md` M1/M2、Agent 接口 |
+| 对话分析 (`ChatView`) | Agent/经典模式切换；按当前文件类型推荐问题（含明细记录示例）；消息时间线、模式化加载态、45 秒客户端超时保护；说明支持明细、筛选、排序、数量限制、汇总、极值、去重计数和时间差分析 | `docs/plan.md` M1/M2、Agent 接口 |
 | Agent 澄清 (`ClarificationCard`) | 展示连续澄清问题与选项，提交选项键 `choice`；为原始单位/输出单位/时区/跨天/重叠/输出单位提供规则提示；展示已确认分析口径和失效状态 | `docs/api-draft.md` Agent 提问 |
-| 结果卡与图表 (`ResultCard`, `ChartPanel`) | 展示来源、分析步骤、确认口径、结果单位、筛选条件；单值 KPI；按数据语义推荐柱状图、横向柱状图、折线图或差值图，并按后端 `chart` 语义和可用视图动态切换；多分组维度图表；较长分类自动使用横向条形图；图表范围说明；列排序、CSV 导出、空结果和跳过记录提示 | `docs/agent-executor.md`、`docs/api-draft.md` |
+| 结果卡与图表 (`ResultCard`, `ChartPanel`) | 展示来源、分析步骤、确认口径、结果单位、筛选条件；分析步骤包含所选字段、聚合操作/字段/分组、排序方向与数量限制；单值 KPI；按数据语义推荐柱状图、横向柱状图、折线图或差值图，并按后端 `chart` 语义和可用视图动态切换；多分组维度图表；较长分类自动使用横向条形图；图表范围说明；列排序、CSV 导出、空结果和跳过记录提示 | `docs/agent-executor.md`、`docs/api-draft.md` |
 | SQL 抽屉 (`SqlDrawer`) | 侧滑审计抽屉，含深色 SQL 高亮、行号、一键复制、只读校验标识、数据来源、已确认口径与筛选条件提取；支持 Agent 生成的 CTE/窗口 SQL | `docs/plan.md`、`docs/agent-executor.md` |
 | 错误态 (`ErrorCard`) | 按 `code` 区分业务拒答、会话/文件失效、超时、安全拦截、资源超限、依赖不可用和 `NOT_SUPPORTED`；错误不展示为成功，提供重试、重传、字段参考与示例问题动作 | `docs/api-draft.md` 错误码表 |
 | API client (`api/client.ts`) | `postAgentQuestion` 与 `postQuestion` 共用请求/超时/非 2xx 解析；校验成功与澄清响应结构，未知状态或缺失关键字段按错误处理 | `docs/api-draft.md` |
@@ -77,9 +77,9 @@ cd ..
 
 ### 自动化测试
 
-- 前端单元与流程测试：`npm test` — **10 个测试文件（9 个运行、1 个真实后端联调跳过）/ 41 项通过、1 项跳过**。覆盖 API 非 2xx/业务错误/超时与网络异常映射、Agent 会话与连续澄清请求、样例销售和时间数据的客户端流程、单位与口径标签、计划步骤与筛选条件、图表语义与后端差值图提示、结果卡动态标签页、SQL 高亮及全部错误码。
+- 前端单元与流程测试：`npm test` — **10 个测试文件（9 个运行、1 个真实后端联调跳过）/ 41 项通过、1 项跳过**。覆盖 API 非 2xx/业务错误/超时与网络异常映射、Agent 会话与连续澄清请求、样例销售和时间数据的客户端流程、单位与口径标签、计划步骤与筛选条件、明细选择与去重计数计划标签、图表语义与后端差值图提示、结果卡动态标签页、SQL 高亮及全部错误码。
 - 类型检查与生产构建：`npm run typecheck`、`npm run build` — **通过**。构建产生大 chunk 提示，不影响产物生成。
-- 后端完整回归：`.\.venv\Scripts\python.exe -m pytest -q tests` — **334 项通过，12 个子测试通过**（含 Excel 上传、工作表持久化会话恢复和比较测试）。
+- 后端完整回归：`.\.venv\Scripts\python.exe -m pytest -q tests` — **358 项通过，12 个子测试通过**（含 Excel 上传、工作表持久化会话恢复、明细查询、max/min/distinct_count、重复日期与人数口径保护等测试）。
 
 ### 真实后端联调验证
 

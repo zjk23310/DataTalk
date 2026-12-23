@@ -8,19 +8,29 @@ import {
 } from './agent';
 
 describe('agent utilities', () => {
-  it('formats agent plan tools in readable order', () => {
+  it('formats agent plan tools with fields, operations, sorting and limit details', () => {
     expect(
       formatAgentPlanSteps({
         status: 'ready',
         steps: [
-          { tool: 'filter', arguments: {} },
-          { tool: 'calculate_duration', arguments: {} },
-          { tool: 'aggregate', arguments: {} },
-          { tool: 'sort', arguments: {} },
-          { tool: 'limit', arguments: {} },
+          { tool: 'filter', arguments: { field: '订单状态', operator: 'eq', value: '已完成' } },
+          { tool: 'calculate_duration', arguments: { start: '开始时间', end: '结束时间' } },
+          { tool: 'select', arguments: { fields: ['日期', '温度'] } },
+          { tool: 'aggregate', arguments: {
+            measure: '学号', operation: 'distinct_count', group_by: [],
+          } },
+          { tool: 'sort', arguments: { field: 'value', direction: 'desc' } },
+          { tool: 'limit', arguments: { count: 10 } },
         ],
       }),
-    ).toEqual(['筛选', '计算时长', '聚合', '排序', '限制数量']);
+    ).toEqual([
+      '筛选',
+      '计算时长（开始时间 → 结束时间）',
+      '选择字段（日期、温度）',
+      '聚合（去重计数「学号」）',
+      '排序（value 降序）',
+      '限制数量（10）',
+    ]);
     expect(formatAgentPlanSteps(undefined)).toEqual([]);
   });
 

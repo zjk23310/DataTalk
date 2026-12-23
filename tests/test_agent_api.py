@@ -348,3 +348,115 @@ def test_existing_duration_average_converts_after_aggregation(client):
                              "clarification_id": b["clarification_id"], "choice": "hours"}).json()
     assert result["rows"] == [[1.5]]
     assert result["unit"] == "hours"
+
+
+WEATHER = (
+    "日期,城市,温度\n"
+    "2026-01-01,甲,10\n"
+    "2026-01-01,甲,15\n"
+    "2026-01-02,甲,20\n"
+    "2026-01-03,甲,20\n"
+    "2026-01-04,甲,\n"
+    "2026-01-05,乙,25\n"
+)
+STUDENTS = (
+    "学号,班级,成绩\n"
+    "S1,一班,60\n"
+    "S1,一班,80\n"
+    "S2,一班,55\n"
+    "S3,二班,90\n"
+    "S4,二班,60\n"
+    "S5,二班,60\n"
+)
+
+
+def test_detail_plan_runs_without_aggregate_through_agent_api(client):
+    file_id = upload(client, "weather.csv", WEATHER.encode())
+    plan = {"status": "ready", "steps": [
+        {"tool": "select", "arguments": {"fields": ["日期", "温度"]}},
+        {"tool": "sort", "arguments": {"field": "温度", "direction": "desc"}},
+        {"tool": "limit", "arguments": {"count": 10}},
+    ]}
+    with patch("datatalk.agent_planner._request", return_value=plan) as model:
+        response = client.post("/api/agent/questions", json={
+            "file_id": file_id, "question": "温度最高的前10条记录",
+        })
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["status"] == "success"
+    assert data["columns"] == ["日期", "温度"]
+    assert data["rows"] == [
+        ["2026-01-05", 25],
+        ["2026-01-02", 20],
+        ["2026-01-03", 20],
+        ["2026-01-01", 15],
+        ["2026-01-01", 10],
+        ["2026-01-04", None],
+    ]
+    assert [step["tool"] for step in data["plan"]["steps"]] == ["select", "sort", "limit"]
+    assert data["clarifications"] == {}
+    assert "仅返回前 10 行" in data["message"]
+    assert model.call_count == 1
+
+
+def test_distinct_count_plan_runs_through_agent_api(client):
+    file_id = upload(client, "students.csv", STUDENTS.encode())
+    plan = {"status": "ready", "steps": [
+        {"tool": "filter", "arguments": {"field": "成绩", "operator": "gte", "value": 60}},
+        {"tool": "aggregate", "arguments": {
+            "measure": "学号", "operation": "distinct_count",
+            "group_by": [], "measure_kind": "other",
+        }},
+    ]}
+    with patch("datatalk.agent_planner._request", return_value=plan):
+        response = client.post("/api/agent/questions", json={
+            "file_id": file_id, "question": "成绩达到60分的学生人数",
+        })
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["status"] == "success"
+    assert data["columns"] == ["value"]
+    assert data["rows"] == [[4]]
+    assert data["plan"]["steps"][1]["arguments"]["operation"] == "distinct_count"
+    assert data["clarifications"] == {}
+
+
+def test_people_count_plan_using_plain_count_is_rejected(client):
+    file_id = upload(client, "students.csv", STUDENTS.encode())
+    plan = {"status": "ready", "steps": [
+        {"tool": "filter", "arguments": {"field": "成绩", "operator": "gte", "value": 60}},
+        {"tool": "aggregate", "arguments": {
+            "measure": "学号", "operation": "count",
+            "group_by": [], "measure_kind": "other",
+        }},
+    ]}
+    with patch("datatalk.agent_planner._request", return_value=plan) as model:
+        response = client.post("/api/agent/questions", json={
+            "file_id": file_id, "question": "成绩达到60分的学生人数",
+        })
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "error"
+    assert data["code"] == "NOT_ANALYZABLE"
+    assert "distinct_count" in data["message"]
+    assert "rows" not in data
+    assert model.call_count == 1
+
+
+def test_day_grain_ambiguity_is_returned_without_rows(client):
+    file_id = upload(client, "weather.csv", WEATHER.encode())
+    plan = {"status": "ready", "steps": [
+        {"tool": "select", "arguments": {"fields": ["日期", "温度"]}},
+        {"tool": "sort", "arguments": {"field": "温度", "direction": "desc"}},
+        {"tool": "limit", "arguments": {"count": 2}},
+    ]}
+    with patch("datatalk.agent_planner._request", return_value=plan):
+        response = client.post("/api/agent/questions", json={
+            "file_id": file_id, "question": "温度最高的2天",
+        })
+    assert response.status_code == 400
+    data = response.json()
+    assert data["status"] == "error"
+    assert data["code"] == "NOT_ANALYZABLE"
+    assert "同一天多条记录" in data["message"]
+    assert "rows" not in data

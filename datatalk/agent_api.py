@@ -127,7 +127,10 @@ def _handle(request: AgentQuestionRequest) -> dict:
         if result["status"] == "clarification_required":
             token = _save(request.file_id, state.session_id, state.question, answers, result)
             return _clarification_response(result, state.session_id, token)
-        return _success_response(execute_plan(request.file_id, result), state.session_id, result)
+        return _success_response(
+            execute_plan(request.file_id, result, question=state.question),
+            state.session_id, result,
+        )
 
     if request.choice is not None:
         raise DataError("INVALID_ARGUMENT", "请提供澄清标识后再选择选项。")
@@ -139,7 +142,9 @@ def _handle(request: AgentQuestionRequest) -> dict:
     if result["status"] == "clarification_required":
         token = _save(request.file_id, session_id, question, {}, result)
         return _clarification_response(result, session_id, token)
-    return _success_response(execute_plan(request.file_id, result), session_id, result)
+    return _success_response(
+        execute_plan(request.file_id, result, question=question), session_id, result,
+    )
 
 
 @router.post("/api/agent/questions")
