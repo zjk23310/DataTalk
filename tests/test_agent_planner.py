@@ -252,3 +252,65 @@ def test_top_n_requires_limit_and_explicit_sort_for_superlatives():
     ]}
     with pytest.raises(GenerationError, match="排序"):
         plan_analysis("甲城市温度最高的10天", WEATHER, pending_plan=no_sort, **CONFIG)
+
+
+CONTEXT_PLAN = {
+    "status": "ready",
+    "steps": [
+        {"tool": "filter", "arguments": {"field": "应用名称", "operator": "eq", "value": "浏览器"}},
+        AGGREGATE["steps"][0],
+    ],
+}
+
+
+def context(*, confirmed=None):
+    return {
+        "question": "只看浏览器",
+        "plan": CONTEXT_PLAN,
+        "filters": [{"field": "应用名称", "operator": "eq", "value": "浏览器"}],
+        "confirmed": confirmed or {},
+    }
+
+
+def test_context_inherits_filter_value_and_duration_confirmations():
+    follow = {
+        "status": "ready",
+        "steps": [
+            {"tool": "filter", "arguments": {"field": "应用名称", "operator": "eq", "value": "浏览器"}},
+            AGGREGATE["steps"][0],
+        ],
+    }
+    with patch("datatalk.agent_planner._request", return_value=follow) as model:
+        result = plan_analysis(
+            "换成分钟显示", EXISTING,
+            context=context(confirmed={"input_unit": "minutes", "output_unit": "hours"}),
+            **CONFIG,
+        )
+    assert result["status"] == "ready"
+    assert result["confirmed"] == {"input_unit": "minutes", "output_unit": "minutes"}
+    assert model.call_args.kwargs["context"]["filters"] == [
+        {"field": "应用名称", "operator": "eq", "value": "浏览器"}]
+
+
+def test_context_does_not_allow_unverified_new_filter_value():
+    bad = {
+        "status": "ready",
+        "steps": [
+            {"tool": "filter", "arguments": {"field": "应用名称", "operator": "eq", "value": "不存在"}},
+            AGGREGATE["steps"][0],
+        ],
+    }
+    with patch("datatalk.agent_planner._request", return_value=bad):
+        with pytest.raises(GenerationError, match="可信历史上下文"):
+            plan_analysis("换成分钟显示", EXISTING, context=context(), **CONFIG)
+
+
+def test_model_context_payload_is_compact_and_has_no_rows_or_sql():
+    payload = json.dumps({"choices": [{"message": {"content": json.dumps(CONTEXT_PLAN)}}]}).encode()
+    with patch("datatalk.agent_planner.urlopen", return_value=io.BytesIO(payload)) as send:
+        plan_analysis("只看浏览器", EXISTING, context=context(), **CONFIG)
+    body = json.loads(send.call_args.args[0].data)
+    user_data = json.loads(body["messages"][1]["content"])
+    assert set(user_data) == {"question", "table", "columns", "context"}
+    assert set(user_data["context"]) == {"question", "scope", "filters", "plan", "confirmed"}
+    assert "rows" not in user_data["context"] and "sql" not in user_data["context"]

@@ -215,11 +215,30 @@ def _comparison_requested(
     if len(loose_ordinals) >= 2 and _COMPARE_ACTION.search(question):
         return True
     compact = re.sub(r"\s+", "", question.lower())
+    # "第二张表" contains the characters "二张表", but it names one ordinal
+    # table, not two tables. Remove ordinal references before phrase matching.
+    compact = _ORDINAL_FILE_RE.sub(" ", compact)
+    compact = re.sub(
+        r"第\s*(?:[一二三四五六七八九十]+|\d+)\s*(?:份|个|张)\s*(?:csv|文件|表格|表|数据集|数据表|数据)?",
+        " ", compact,
+    )
     if any(phrase in compact for phrase in _MULTI_PHRASES):
         return True
     if _MULTI_FILE_PATTERN.search(compact) or _MULTI_FILE_EN.search(question):
         return True
     return False
+
+
+def explicit_file_targets(question: str, files: list[dict]) -> list[dict]:
+    """Return files explicitly named or addressed by ordinal in the question."""
+    if not files or not isinstance(question, str) or not question.strip():
+        return []
+    lowered = question.strip().lower()
+    hits: list[dict] = []
+    for file in [*_mentioned_files(lowered, files), *_ordinal_files(lowered, files)]:
+        if all(file["file_id"] != item["file_id"] for item in hits):
+            hits.append(file)
+    return hits
 
 
 def resolve_question_targets(

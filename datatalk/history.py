@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     file_id TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    current_context_message_id TEXT,
     FOREIGN KEY (file_id) REFERENCES files(file_id)
 );
 
@@ -67,8 +68,11 @@ CREATE TABLE IF NOT EXISTS messages (
     clarification_options_json TEXT,
     clarification_expires_at TEXT,
     clarification_file_id TEXT,
+    file_id TEXT,
     pending_plan_json TEXT,
     answers_json TEXT,
+    context_json TEXT,
+    question_context_json TEXT,
     result_json TEXT,
     error_code TEXT,
     error_message TEXT,
@@ -123,6 +127,7 @@ class HistoryStore:
         self._init_schema()
         self._migrate_file_columns()
         self._migrate_session_files_table()
+        self._migrate_session_columns()
         self._migrate_message_columns()
         self._migrate_session_files()
         self._recover_interrupted_messages()
@@ -186,13 +191,22 @@ class HistoryStore:
                 "CREATE INDEX IF NOT EXISTS idx_session_files_file ON session_files(file_id)"
             )
 
+    def _migrate_session_columns(self) -> None:
+        with self._connect() as connection:
+            columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(sessions)").fetchall()
+            }
+            if "current_context_message_id" not in columns:
+                connection.execute("ALTER TABLE sessions ADD COLUMN current_context_message_id TEXT")
+
     def _migrate_message_columns(self) -> None:
         with self._connect() as connection:
             columns = {
                 row["name"] for row in connection.execute("PRAGMA table_info(messages)").fetchall()
             }
-            if "clarification_file_id" not in columns:
-                connection.execute("ALTER TABLE messages ADD COLUMN clarification_file_id TEXT")
+            for name in ("clarification_file_id", "file_id", "context_json", "question_context_json"):
+                if name not in columns:
+                    connection.execute(f"ALTER TABLE messages ADD COLUMN {name} TEXT")
 
     def _migrate_session_files(self) -> None:
         # Earlier databases only stored the primary file on sessions.file_id.
@@ -550,6 +564,19 @@ class HistoryStore:
             connection.execute(
                 "UPDATE sessions SET updated_at = ? WHERE session_id = ?", (now, session_id),
             )
+            current = connection.execute(
+                "SELECT s.current_context_message_id, m.context_json FROM sessions s "
+                "LEFT JOIN messages m ON m.message_id = s.current_context_message_id "
+                "WHERE s.session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if current is not None and current["current_context_message_id"]:
+                context = self._json(current["context_json"], {})
+                if isinstance(context, dict) and context.get("file_id") == file_id:
+                    connection.execute(
+                        "UPDATE sessions SET current_context_message_id = NULL WHERE session_id = ?",
+                        (session_id,),
+                    )
             file_deleted = False
             if not self._file_is_referenced(connection, file_id):
                 connection.execute("DELETE FROM files WHERE file_id = ?", (file_id,))
@@ -633,7 +660,8 @@ class HistoryStore:
     def get_session(self, session_id: str, *, verify_hash: bool = True) -> dict | None:
         with self._connect() as connection:
             session_row = connection.execute(
-                "SELECT session_id, title, created_at, updated_at FROM sessions WHERE session_id = ?",
+                "SELECT session_id, title, created_at, updated_at, current_context_message_id "
+                "FROM sessions WHERE session_id = ?",
                 (session_id,),
             ).fetchone()
             if session_row is None:
@@ -646,12 +674,19 @@ class HistoryStore:
         info = self._session_files_public(records, verify_hash=verify_hash)
         if info["file"] is None:
             raise DataError("DEPENDENCY_UNAVAILABLE", "历史会话文件关联损坏，无法读取。", 500)
+        context = None
+        current_id = session_row["current_context_message_id"]
+        if current_id:
+            context_row = next((row for row in message_rows if row["message_id"] == current_id), None)
+            if context_row is not None:
+                context = self._json(context_row["context_json"], None)
         return {
             "session_id": session_row["session_id"],
             "title": session_row["title"],
             "created_at": session_row["created_at"],
             "updated_at": session_row["updated_at"],
             **info,
+            "context": context,
             "messages": [self._public_message(row) for row in message_rows],
         }
 
@@ -683,9 +718,12 @@ class HistoryStore:
             "message_id": row["message_id"],
             "question": row["question"],
             "status": row["status"],
+            "file_id": row["file_id"],
             "clarification": clarification,
             "confirmed": answers if isinstance(answers, dict) else {},
             "result": result,
+            "context": self._json(row["context_json"], None),
+            "context_used": self._json(row["question_context_json"], None),
             "error": error,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -710,8 +748,10 @@ class HistoryStore:
             "clarification_options": self._json(row["clarification_options_json"], {}),
             "clarification_expires_at": row["clarification_expires_at"],
             "clarification_file_id": row["clarification_file_id"],
+            "file_id": row["file_id"],
             "pending_plan": self._json(row["pending_plan_json"], None),
             "answers": self._json(row["answers_json"], {}),
+            "context_used": self._json(row["question_context_json"], None),
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -743,18 +783,22 @@ class HistoryStore:
         pending_plan: dict,
         answers: dict,
         file_id: str | None = None,
+        question_context: dict | None = None,
     ) -> None:
         now = _iso(_now())
         with self._connect() as connection:
             connection.execute(
                 "UPDATE messages SET status = 'clarification_required', clarification_id = ?, "
                 "clarification_rule = ?, clarification_question = ?, clarification_options_json = ?, "
-                "clarification_expires_at = ?, clarification_file_id = ?, pending_plan_json = ?, "
+                "clarification_expires_at = ?, clarification_file_id = ?, "
+                "file_id = COALESCE(file_id, ?), pending_plan_json = ?, "
+                "question_context_json = COALESCE(?, question_context_json), "
                 "answers_json = ?, result_json = NULL, error_code = NULL, error_message = NULL, "
                 "updated_at = ? WHERE message_id = ?",
                 (
                     clarification_id, rule_id, question, json.dumps(options, ensure_ascii=False),
-                    expires_at, file_id, json.dumps(pending_plan, ensure_ascii=False),
+                    expires_at, file_id, file_id, json.dumps(pending_plan, ensure_ascii=False),
+                    json.dumps(question_context, ensure_ascii=False) if question_context is not None else None,
                     json.dumps(answers, ensure_ascii=False), now, message_id,
                 ),
             )
@@ -762,8 +806,73 @@ class HistoryStore:
                 "UPDATE sessions SET updated_at = ? WHERE session_id = ?", (now, session_id),
             )
 
+    def set_message_context_used(
+        self, message_id: str, session_id: str, *, file_id: str | None,
+        question_context: dict,
+    ) -> None:
+        now = _iso(_now())
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE messages SET file_id = ?, question_context_json = ?, updated_at = ? "
+                "WHERE message_id = ? AND session_id = ?",
+                (
+                    file_id, json.dumps(question_context, ensure_ascii=False), now,
+                    message_id, session_id,
+                ),
+            )
+
+    def reset_context(self, session_id: str) -> None:
+        now = _iso(_now())
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE sessions SET current_context_message_id = NULL, updated_at = ? "
+                "WHERE session_id = ?",
+                (now, session_id),
+            )
+
+    def get_current_context(self, session_id: str) -> dict | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT m.context_json FROM sessions s JOIN messages m "
+                "ON m.message_id = s.current_context_message_id "
+                "WHERE s.session_id = ? AND m.session_id = s.session_id AND m.status = 'success'",
+                (session_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        context = self._json(row["context_json"], None)
+        return context if isinstance(context, dict) else None
+
+    def get_message_result(self, session_id: str, message_id: str) -> dict | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT result_json FROM messages WHERE session_id = ? AND message_id = ? "
+                "AND status = 'success'",
+                (session_id, message_id),
+            ).fetchone()
+        if row is None:
+            return None
+        result = self._json(row["result_json"], None)
+        return result if isinstance(result, dict) else None
+
+    def list_analysis_contexts(self, session_id: str) -> list[dict]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT context_json FROM messages WHERE session_id = ? "
+                "AND status = 'success' AND context_json IS NOT NULL "
+                "ORDER BY created_at ASC, rowid ASC",
+                (session_id,),
+            ).fetchall()
+        result = []
+        for row in rows:
+            context = self._json(row["context_json"], None)
+            if isinstance(context, dict):
+                result.append(context)
+        return result
+
     def update_message_success(
         self, message_id: str, session_id: str, result: dict, answers: dict,
+        *, context: dict | None = None, file_id: str | None = None,
     ) -> None:
         now = _iso(_now())
         with self._connect() as connection:
@@ -771,16 +880,25 @@ class HistoryStore:
                 "UPDATE messages SET status = 'success', clarification_id = NULL, "
                 "clarification_rule = NULL, clarification_question = NULL, "
                 "clarification_options_json = NULL, clarification_expires_at = NULL, "
-                "clarification_file_id = NULL, pending_plan_json = NULL, answers_json = ?, result_json = ?, "
+                "clarification_file_id = NULL, file_id = COALESCE(?, file_id), "
+                "pending_plan_json = NULL, answers_json = ?, context_json = ?, result_json = ?, "
                 "error_code = NULL, error_message = NULL, updated_at = ? WHERE message_id = ?",
                 (
-                    json.dumps(answers, ensure_ascii=False),
+                    file_id, json.dumps(answers, ensure_ascii=False),
+                    json.dumps(context, ensure_ascii=False) if context is not None else None,
                     json.dumps(result, ensure_ascii=False), now, message_id,
                 ),
             )
-            connection.execute(
-                "UPDATE sessions SET updated_at = ? WHERE session_id = ?", (now, session_id),
-            )
+            if context is not None:
+                connection.execute(
+                    "UPDATE sessions SET updated_at = ?, current_context_message_id = ? "
+                    "WHERE session_id = ?",
+                    (now, message_id, session_id),
+                )
+            else:
+                connection.execute(
+                    "UPDATE sessions SET updated_at = ? WHERE session_id = ?", (now, session_id),
+                )
 
     def update_message_error(
         self, message_id: str, session_id: str, code: str, message: str,
