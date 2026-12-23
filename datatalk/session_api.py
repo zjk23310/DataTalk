@@ -119,7 +119,10 @@ def _handle_flow_exception(exc, *, message_id: str, session_id: str, answers: di
     raise DataError("DEPENDENCY_UNAVAILABLE", "分析失败，请稍后重试。", 503) from exc
 
 
-def _process_plan_result(session_id: str, message_id: str, file_id: str, result: dict, answers: dict, store) -> dict:
+def _process_plan_result(
+    session_id: str, message_id: str, file_id: str, result: dict, answers: dict, store,
+    *, question: str,
+) -> dict:
     if result["status"] == "clarification_required":
         token = uuid4().hex
         expires_at = _iso(_now() + timedelta(seconds=CLARIFICATION_TTL_SECONDS))
@@ -146,7 +149,7 @@ def _process_plan_result(session_id: str, message_id: str, file_id: str, result:
             "options": options,
             "expires_at": expires_at,
         }
-    response = execute_plan(file_id, result)
+    response = execute_plan(file_id, result, question=question)
     response = {
         **response,
         "message_id": message_id,
@@ -235,7 +238,7 @@ def _ask_initial(session_id: str, session: dict, request: SessionQuestionRequest
                     "status": "clarification_required", "id": "application_duration_scope",
                     "question": "请选择分组字段并确认时长格式和统计规则；结果比较所选数据表内全部记录，不推断原因。",
                     "options": options, "pending_plan": plan,
-                }, answers, store)
+                }, answers, store, question=question)
             if any(w in lowered for w in ("时长", "时间", "duration", "按应用", "每个", "各个", "原因", "趋势")):
                 return _business_error(
                     message_id, session_id, "OUT_OF_SCOPE",
@@ -247,7 +250,7 @@ def _ask_initial(session_id: str, session: dict, request: SessionQuestionRequest
                 "status": "clarification_required", "id": "comparison_metric",
                 "question": "请选择数据表的比较口径；合计前请确认字段含义和单位一致。",
                 "options": options, "pending_plan": plan,
-            }, answers, store)
+            }, answers, store, question=question)
         except Exception as exc:
             return _handle_flow_exception(
                 exc, message_id=message_id, session_id=session_id, answers=answers, store=store,
@@ -263,7 +266,9 @@ def _ask_initial(session_id: str, session: dict, request: SessionQuestionRequest
         raise
     try:
         result = _planner(question, schema)
-        return _process_plan_result(session_id, message_id, file_id, result, answers, store)
+        return _process_plan_result(
+            session_id, message_id, file_id, result, answers, store, question=question,
+        )
     except Exception as exc:
         return _handle_flow_exception(
             exc, message_id=message_id, session_id=session_id, answers=answers, store=store,
@@ -329,6 +334,7 @@ def _ask_followup(session_id: str, session: dict, request: SessionQuestionReques
         )
         return _process_plan_result(
             session_id, message["message_id"], file_id, result, answers, store,
+            question=message["question"],
         )
     except Exception as exc:
         return _handle_flow_exception(

@@ -99,6 +99,12 @@ export function ResultCard({
     [confirmedSteps, data],
   );
   const planSteps = useMemo(() => formatAgentPlanSteps(data.plan), [data.plan]);
+  const planHasSelect = Boolean(data.plan?.steps?.some((step) => step.tool === 'select'));
+  const noFilterLabel = planHasSelect
+    ? '全表明细（无 WHERE 筛选）'
+    : data.plan
+      ? '全表汇总（无 WHERE 筛选）'
+      : '全表查询（无 WHERE 筛选）';
 
   const [activeView, setActiveView] = useState<ViewTab>(() =>
     chartSpec ? chartSpec.recommended : 'table',
@@ -378,7 +384,7 @@ export function ResultCard({
                 ))}
               </div>
             ) : (
-              <span className="evidence-value muted-cell">全表汇总（无 WHERE 筛选）</span>
+              <span className="evidence-value muted-cell">{noFilterLabel}</span>
             )}
           </div>
 

@@ -817,3 +817,41 @@ def test_two_file_session_can_target_second_file_by_ordinal(client):
     assert model.call_count == 1
     detail = client.get(f"/api/sessions/{session_id}").json()
     assert detail["messages"][0]["status"] == "success"
+
+
+def test_session_detail_plan_and_day_grain_guard_use_the_original_question(client):
+    content = (
+        "日期,城市,温度\n"
+        "2026-01-01,甲,10\n"
+        "2026-01-01,甲,15\n"
+        "2026-01-02,甲,20\n"
+        "2026-01-03,甲,20\n"
+    ).encode()
+    file_id = upload(client, "weather.csv", content)["file_id"]
+    session_id = create_session(client, file_id)["session_id"]
+    simulate_restart()
+    plan = {"status": "ready", "steps": [
+        {"tool": "select", "arguments": {"fields": ["日期", "温度"]}},
+        {"tool": "sort", "arguments": {"field": "温度", "direction": "desc"}},
+        {"tool": "limit", "arguments": {"count": 10}},
+    ]}
+    with patch("datatalk.agent_planner._request", return_value=plan) as model:
+        detail = client.post(
+            f"/api/sessions/{session_id}/questions",
+            json={"question": "温度最高的前10条记录"},
+        )
+        ambiguous = client.post(
+            f"/api/sessions/{session_id}/questions",
+            json={"question": "温度最高的2天"},
+        )
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["rows"] == [
+        ["2026-01-02", 20],
+        ["2026-01-03", 20],
+        ["2026-01-01", 15],
+        ["2026-01-01", 10],
+    ]
+    assert ambiguous.status_code == 400
+    assert ambiguous.json()["code"] == "NOT_ANALYZABLE"
+    assert "同一天多条记录" in ambiguous.json()["message"]
+    assert model.call_count == 2

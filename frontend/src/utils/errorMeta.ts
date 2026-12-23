@@ -31,7 +31,7 @@ const ERROR_META_MAP: Record<ErrorCode, ErrorBehavior> = {
     isRefuse: true,
     retryable: false,
     guidance:
-      '当前原型支持单张表的筛选、汇总、排序、数量限制和简单时间差分析，暂不支持预测、因果归因或跨表关联。你可以尝试下方示例问题：',
+      '当前原型支持单张表的明细字段查看、筛选、汇总（求和/均值/计数/去重计数/最大/最小）、排序、数量限制和简单时间差分析，暂不支持预测、因果归因或跨表关联。你可以尝试下方示例问题：',
     showExamples: true,
   },
   NO_SUCH_FIELD: {
@@ -53,7 +53,7 @@ const ERROR_META_MAP: Record<ErrorCode, ErrorBehavior> = {
     isRefuse: true,
     retryable: false,
     guidance:
-      '文本类字段支持计数与分组，数值类字段支持求和、均值与排序，日期类字段支持按时间区间筛选与趋势统计。请调整指标或分组字段后重试。',
+      '文本类字段支持计数、去重计数与分组；数值字段支持求和、均值、最大值/最小值与排序；日期字段支持最大值/最小值、时间区间筛选与趋势统计。请调整指标或分组字段后重试。',
     showColumns: true,
   },
   NOT_ANALYZABLE: {
@@ -75,7 +75,7 @@ const ERROR_META_MAP: Record<ErrorCode, ErrorBehavior> = {
     isRefuse: false,
     retryable: false,
     guidance:
-      '当前执行器支持筛选、聚合、排序、数量限制和时间差计算。例如按计算出的 duration_seconds 分组等组合暂不支持，请调整分析步骤或问法后再试。',
+      '当前执行器支持明细字段选择、筛选、聚合、排序、数量限制和时间差计算；例如按计算出的 duration_seconds 分组或计算时长后直接输出明细暂不支持，请调整分析步骤或问法后再试。',
   },
   INVALID_ARGUMENT: {
     code: 'INVALID_ARGUMENT',

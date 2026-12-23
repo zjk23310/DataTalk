@@ -125,3 +125,130 @@ def test_calculate_duration_exposes_date_for_grouping():
     conflict = TableSchema("sales", INTERVAL.columns + (Column("duration_date", "VARCHAR"),))
     with pytest.raises(GenerationError):
         validate_plan(plan, conflict)
+
+
+WEATHER = TableSchema("sales", (
+    Column("日期", "DATE"), Column("城市", "VARCHAR"), Column("温度", "INTEGER"),
+))
+STUDENT = TableSchema("sales", (
+    Column("学号", "VARCHAR"), Column("班级", "VARCHAR"), Column("成绩", "INTEGER"),
+))
+DETAIL = {"status": "ready", "steps": [
+    {"tool": "filter", "arguments": {"field": "城市", "operator": "eq", "value": "甲"}},
+    {"tool": "select", "arguments": {"fields": ["日期", "温度"]}},
+    {"tool": "sort", "arguments": {"field": "温度", "direction": "desc"}},
+    {"tool": "limit", "arguments": {"count": 10}},
+]}
+
+
+def test_detail_plan_is_valid_without_aggregate():
+    result = validate_plan(DETAIL, WEATHER)
+    assert [step["tool"] for step in result["steps"]] == ["filter", "select", "sort", "limit"]
+    assert result["steps"][1]["arguments"] == {"fields": ["日期", "温度"]}
+
+
+def test_plan_analysis_accepts_detail_without_forcing_aggregate():
+    with patch("datatalk.agent_planner._request", return_value=DETAIL) as model:
+        result = plan_analysis("甲城市温度最高的10条记录", WEATHER, **CONFIG)
+    assert result["status"] == "ready"
+    assert "aggregate" not in [step["tool"] for step in result["steps"]]
+    assert result["confirmed"] == {}
+    model.assert_called_once()
+
+
+def test_select_and_aggregate_are_mutually_exclusive():
+    aggregate = {"tool": "aggregate", "arguments": {
+        "measure": "温度", "operation": "max", "group_by": [], "measure_kind": "other",
+    }}
+    with pytest.raises(GenerationError, match="不能同时"):
+        validate_plan({"status": "ready", "steps": [
+            DETAIL["steps"][1], aggregate,
+        ]}, WEATHER)
+    with pytest.raises(GenerationError, match="明细选择"):
+        validate_plan({"status": "ready", "steps": [
+            {"tool": "calculate_duration", "arguments": {
+                "start": "开始时间", "end": "结束时间",
+            }},
+            {"tool": "select", "arguments": {"fields": ["应用名称"]}},
+        ]}, INTERVAL)
+    with pytest.raises(GenerationError, match="select（明细）或 aggregate"):
+        validate_plan({"status": "ready", "steps": [DETAIL["steps"][0]]}, WEATHER)
+
+
+def test_select_fields_must_be_unique_real_fields_and_bounded():
+    wide = TableSchema("sales", tuple(Column(f"c{i}", "VARCHAR") for i in range(21)))
+    cases = [
+        {"fields": []},
+        {"fields": ["不存在"]},
+        {"fields": ["日期", "日期"]},
+        {"fields": [f"c{i}" for i in range(21)], "sql": "DROP TABLE sales"},
+    ]
+    for args in cases:
+        with pytest.raises(GenerationError):
+            validate_plan({"status": "ready", "steps": [
+                {"tool": "select", "arguments": args},
+            ]}, wide if "c0" in args.get("fields", []) else WEATHER)
+    with pytest.raises(GenerationError, match="最多选择 20"):
+        validate_plan({"status": "ready", "steps": [
+            {"tool": "select", "arguments": {"fields": [f"c{i}" for i in range(21)]}},
+        ]}, wide)
+
+
+def test_aggregate_operation_type_rules():
+    def aggregate(measure, operation):
+        return {"status": "ready", "steps": [{"tool": "aggregate", "arguments": {
+            "measure": measure, "operation": operation,
+            "group_by": [], "measure_kind": "other",
+        }}]}
+
+    with pytest.raises(GenerationError, match="最大值/最小值"):
+        validate_plan(aggregate("城市", "max"), WEATHER)
+    with pytest.raises(GenerationError, match="求和或均值"):
+        validate_plan(aggregate("城市", "sum"), WEATHER)
+    validate_plan(aggregate("日期", "min"), WEATHER)
+    validate_plan(aggregate("城市", "distinct_count"), WEATHER)
+    validate_plan(aggregate("城市", "count"), WEATHER)
+
+
+def test_people_count_requires_distinct_count():
+    count_plan = {"status": "ready", "steps": [
+        {"tool": "filter", "arguments": {"field": "成绩", "operator": "gte", "value": 60}},
+        {"tool": "aggregate", "arguments": {
+            "measure": "学号", "operation": "count", "group_by": [], "measure_kind": "other",
+        }},
+    ]}
+    with pytest.raises(GenerationError, match="distinct_count"):
+        plan_analysis("成绩达到60分的学生人数", STUDENT, pending_plan=count_plan, **CONFIG)
+    distinct_plan = {"status": "ready", "steps": [
+        count_plan["steps"][0],
+        {"tool": "aggregate", "arguments": {
+            "measure": "学号", "operation": "distinct_count",
+            "group_by": [], "measure_kind": "other",
+        }},
+    ]}
+    result = plan_analysis("成绩达到60分的学生人数", STUDENT, pending_plan=distinct_plan, **CONFIG)
+    assert result["status"] == "ready"
+    assert result["confirmed"] == {}
+
+
+def test_distinct_count_question_does_not_require_duration_units():
+    plan = {"status": "ready", "steps": [{"tool": "aggregate", "arguments": {
+        "measure": "使用时长", "operation": "distinct_count",
+        "group_by": [], "measure_kind": "duration",
+    }}]}
+    result = plan_analysis("有多少种不同的使用时长？", EXISTING, pending_plan=plan, **CONFIG)
+    assert result["status"] == "ready"
+    assert result["confirmed"] == {}
+
+
+def test_top_n_requires_limit_and_explicit_sort_for_superlatives():
+    no_limit = {"status": "ready", "steps": [
+        DETAIL["steps"][1], DETAIL["steps"][2],
+    ]}
+    with pytest.raises(GenerationError, match="数量限制"):
+        plan_analysis("甲城市温度最高的10天", WEATHER, pending_plan=no_limit, **CONFIG)
+    no_sort = {"status": "ready", "steps": [
+        DETAIL["steps"][1], DETAIL["steps"][3],
+    ]}
+    with pytest.raises(GenerationError, match="排序"):
+        plan_analysis("甲城市温度最高的10天", WEATHER, pending_plan=no_sort, **CONFIG)

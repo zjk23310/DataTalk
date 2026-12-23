@@ -81,7 +81,7 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 
 ## Agent 提问（最小后端联通，已实现）
 
-`POST /api/agent/questions` 将计划器、服务端澄清状态和工具执行器串联起来，返回实际查询结果。旧的 `POST /api/questions` 保持不变。常规计划支持单表 `filter`、`calculate_duration`、`aggregate`、`sort`、`limit`；该接口的澄清状态仍在单进程内存中。独立月度预测接口和 Agent 预测确认流程已移除；当前没有面向用户的预测入口。SQLite 历史会话使用 `/api/sessions`。预测与回测计算核心保留为内部模块，尚未接入网页或历史。
+`POST /api/agent/questions` 将计划器、服务端澄清状态和工具执行器串联起来，返回实际查询结果。旧的 `POST /api/questions` 保持不变。常规计划支持单表明细 `select`（1–20 个字段）和聚合，工具包括 `filter`、`select`、`calculate_duration`、`aggregate`、`sort`、`limit`；`aggregate` 支持 `sum/avg/count/max/min/distinct_count`。计划必须且只能包含 `select`（明细）或 `aggregate`（聚合）之一，不能同时包含；该接口的澄清状态仍在单进程内存中。独立月度预测接口和 Agent 预测确认流程已移除；当前没有面向用户的预测入口。SQLite 历史会话使用 `/api/sessions`。预测与回测计算核心保留为内部模块，尚未接入网页或历史。
 
 ### 首次提问
 
@@ -106,7 +106,7 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 }
 ```
 
-- `clarification_id` 为一次性令牌；`id` 为当前澄清项（`input_unit`、`output_unit`、`unit`、`timezone`、`cross_day`、`overlap`）。已有时长列求和/均值分别确认原始单位和输出单位；起止时间计算的 `unit` 为输出单位。
+- `clarification_id` 为一次性令牌；`id` 为当前澄清项（`input_unit`、`output_unit`、`unit`、`timezone`、`cross_day`、`overlap`）。已有时长列求和/均值/最大值/最小值分别确认原始单位和输出单位；`count/distinct_count` 不询问单位。起止时间计算的 `unit` 为输出单位。
 - 服务端在单进程内存中保存已验证的 `pending_plan`、累计选择、原问题、文件、会话和当前澄清项；15 分钟过期；响应不返回 `pending_plan`。
 - 同一计划可能连续返回多个澄清；每次有效选择都会生成新的 `clarification_id` 并消耗旧令牌。
 - 无效选项、错误文件/会话/原问题不会消耗令牌；有效选择会消耗令牌，后续规划或执行失败时需重新提问；令牌过期、文件被替换或服务重启后同样需要重新提问。
@@ -150,8 +150,10 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 ```
 
 - `columns`/`rows`/`source`/`sql`/`message` 来自执行器；执行前再次校验文件、计划和参数，并复用只读 DuckDB 安全与资源限制。
-- 已有时长列求和或均值成功时，`unit` 为结果输出单位（`seconds` / `minutes` / `hours`）；`clarifications` 包含 `input_unit` 和 `output_unit`。`count` 是记录数，不做时长单位换算。
+- 已有时长列求和/均值/最大值/最小值成功时，`unit` 为结果输出单位（`seconds` / `minutes` / `hours`）；`clarifications` 包含 `input_unit` 和 `output_unit`。`count` 统计非空记录数，`distinct_count` 统计非空且去重后的值数，均不做时长单位换算。
 - `clarifications` 为服务端累计确认结果；`plan` 为最终验证后的计划。客户端不能提供或覆盖这些值。
+- 明细查询的 `columns`/`rows` 是 `select` 所选字段；聚合查询输出分组列和 `value`。带 `limit` 的结果在 `message` 中说明空值置后、并列排序字段以及仅返回前 N 行；按天 Top N 的明细若日期不唯一或存在空日期，会返回 `NOT_ANALYZABLE` 的具体限制提示，不会把记录数当作天数。
+- 问题询问“人数/多少种/去重”时，若计划没有使用 `distinct_count`，规划器返回 `NOT_ANALYZABLE` 的具体说明；字段是否确实是唯一标识仍由模型根据真实列名选择，后端不能自动证明字段语义。
 - 时间差及异常时间文本的处理见 [执行器接口](agent-executor.md)。
 
 ### 状态、错误与范围
@@ -379,7 +381,7 @@ HTTP 层不直接返回 `sql_generated`。`/api/questions` 收到该状态后，
 
 ### 受控 Agent 工具
 
-- 工具清单拟包含 `get_schema`、`inspect_quality`、`aggregate`、`calculate_duration`、`compare_aggregates`、`forecast_series` 和 `make_chart_spec`。
+- 工具清单拟包含 `get_schema`、`inspect_quality`、`select`、`aggregate`（`sum/avg/count/max/min/distinct_count`）、`calculate_duration`、`compare_aggregates`、`forecast_series` 和 `make_chart_spec`。
 - 模型只能提出工具名、参数和步骤；后端校验工具白名单、字段类型、权限、执行顺序和重试预算。未知工具或错误参数直接拒绝。
 - 工具结果不默认回传模型；模型出站内容仍只包含问题、必要的字段元信息和用户确认的口径。
 

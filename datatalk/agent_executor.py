@@ -8,6 +8,7 @@ timezone, cross-day, overlap and output-unit settings.
 """
 
 import math
+import re
 
 from .agent_planner import validate_plan
 from .data_service import execute_query, get_schema
@@ -46,6 +47,11 @@ _INTERNAL_KEYS = (
     "next_day", "seg_start", "seg_end", "seg_start_abs", "seg_end_abs",
     "prev_end", "new_island", "island",
 )
+_TOP_N_DAYS_QUESTION = re.compile(
+    r"(?:最高|最低|最大|最小|最热|最冷|最多|最少)[^，。？?]{0,20}?"
+    r"(?:\d+|[一二两三四五六七八九十百千万]+)\s*(?:个)?\s*(?:天|日|日期)",
+    re.IGNORECASE,
+)
 
 
 def _identifier(name: str) -> str:
@@ -75,14 +81,90 @@ def _where_sql(clauses: list[str]) -> str:
     return " WHERE " + " AND ".join(clauses) if clauses else ""
 
 
+def _display_fields(fields: list[str], limit: int = 3) -> str:
+    shown = "、".join(fields[:limit])
+    if len(fields) > limit:
+        return f"{shown} 等 {len(fields)} 个字段"
+    return shown
+
+
+def _order_sql(sort, tie_fields: list[str], *, default_order: bool = False) -> str:
+    """Stable ordering: requested field, then remaining fields; nulls always last."""
+    if sort:
+        terms = [f'{_identifier(sort["field"])} {sort["direction"].upper()} NULLS LAST']
+        terms.extend(
+            f'{_identifier(name)} ASC NULLS LAST'
+            for name in tie_fields if name != sort["field"]
+        )
+    elif default_order and tie_fields:
+        terms = [f'{_identifier(name)} ASC NULLS LAST' for name in tie_fields]
+    else:
+        return ""
+    return " ORDER BY " + ", ".join(terms)
+
+
+def _limit_note(sort, tie_fields: list[str], limit) -> str:
+    if not limit:
+        return ""
+    count = limit["count"]
+    if sort:
+        tie = [name for name in tie_fields if name != sort["field"]]
+        if tie:
+            return f"空值排在最后；并列时按 {_display_fields(tie)} 升序，仅返回前 {count} 行。"
+        return f"空值排在最后；仅返回前 {count} 行。"
+    if tie_fields:
+        return f"未指定排序，按 {_display_fields(tie_fields)} 升序（空值置后），仅返回前 {count} 行。"
+    return f"仅返回前 {count} 行。"
+
+
+def _append_note(message: str, note: str) -> str:
+    return f"{message} {note}".strip() if message else note
+
+
+def _detail_grain_note(file_id, question, schema, filters, fields) -> str | None:
+    """Prevent record counts from being silently presented as distinct days."""
+    if not question or not _TOP_N_DAYS_QUESTION.search(question):
+        return None
+    types = {column.name: column.type.upper() for column in schema.columns}
+    date_fields = [name for name in fields if types.get(name) in ("DATE", "TIMESTAMP")]
+    if len(date_fields) != 1:
+        raise DataError(
+            "NOT_ANALYZABLE",
+            "问题按“天/日期”询问前 N 项，但计划没有选择唯一的日期字段；"
+            "无法判断记录数与天数是否一致。请按日期分组取最高/最低值，或明确要求前 N 条记录。",
+        )
+    date_field = date_fields[0]
+    date_col = _identifier(date_field)
+    check_sql = (
+        'SELECT COUNT(*) AS "total", '
+        f'COUNT({date_col}) AS "non_null", '
+        f'COUNT(DISTINCT {date_col}) AS "distinct_dates" '
+        'FROM "sales"' + _where_sql(_filter_clauses(filters))
+    )
+    checked = execute_query(file_id, check_sql)
+    total, non_null, distinct_dates = checked["rows"][0] if checked["rows"] else (0, 0, 0)
+    if total and (non_null != total or distinct_dates != total):
+        raise DataError(
+            "NOT_ANALYZABLE",
+            f"日期字段「{date_field}」存在空值或同一天多条记录，"
+            "无法把前 N 条记录当作前 N 天；请按日期分组取最高/最低值，"
+            "或明确要求前 N 条记录。",
+        )
+    if total:
+        return f"已核对：日期字段「{date_field}」每个日期仅一行，按记录返回前 N 条即按天前 N 项。"
+    return None
+
+
 def _split_steps(plan: dict):
-    filters, duration, aggregate, sort, limit = [], None, None, None, None
+    filters, duration, select_fields, aggregate, sort, limit = [], None, None, None, None, None
     for step in plan["steps"]:
         tool, args = step["tool"], step["arguments"]
         if tool == "filter":
             filters.append(args)
         elif tool == "calculate_duration":
             duration = args
+        elif tool == "select":
+            select_fields = args["fields"]
         elif tool == "aggregate":
             aggregate = args
         elif tool == "sort":
@@ -92,16 +174,32 @@ def _split_steps(plan: dict):
         else:
             raise DataError(
                 "NOT_SUPPORTED",
-                "当前执行器仅支持 filter、calculate_duration、aggregate、sort、limit 工具组合。",
+                "当前执行器仅支持 filter、calculate_duration、select、aggregate、sort、limit 工具组合。",
             )
-    return filters, duration, aggregate, sort, limit
+    return filters, duration, select_fields, aggregate, sort, limit
 
 
-def _simple_sql(filters, aggregate, sort, limit, units=None) -> str:
+def _detail_sql(filters, fields, sort, limit) -> str:
+    sql = (
+        "SELECT " + ", ".join(_identifier(name) for name in fields) + ' FROM "sales"'
+        + _where_sql(_filter_clauses(filters))
+    )
+    sql += _order_sql(sort, fields, default_order=bool(limit))
+    if limit:
+        sql += f' LIMIT {limit["count"]}'
+    return sql
+
+
+def _aggregate_sql(filters, aggregate, sort, limit, units=None) -> str:
     clauses = _filter_clauses(filters)
     groups = aggregate["group_by"]
     selected = [_identifier(name) for name in groups]
-    expression = f'{aggregate["operation"].upper()}({_identifier(aggregate["measure"])})'
+    measure = _identifier(aggregate["measure"])
+    operation = aggregate["operation"]
+    if operation == "distinct_count":
+        expression = f"COUNT(DISTINCT {measure})"
+    else:
+        expression = f"{operation.upper()}({measure})"
     if units:
         factor_in = _EXISTING_UNIT_SECONDS[units["input_unit"]]
         factor_out = _EXISTING_UNIT_SECONDS[units["output_unit"]]
@@ -112,8 +210,7 @@ def _simple_sql(filters, aggregate, sort, limit, units=None) -> str:
         sql += " WHERE " + " AND ".join(clauses)
     if groups:
         sql += " GROUP BY " + ", ".join(_identifier(name) for name in groups)
-    if sort:
-        sql += f' ORDER BY {_identifier(sort["field"])} {sort["direction"].upper()}'
+    sql += _order_sql(sort, groups, default_order=bool(limit))
     if limit:
         sql += f' LIMIT {limit["count"]}'
     return sql
@@ -305,10 +402,15 @@ def _build_duration_sql(filters, duration, aggregate, sort, limit, schema, confi
 
     measure = q(aggregate["measure"])
     operation = aggregate["operation"]
-    if operation == "count":
+    if operation == "distinct_count":
+        value_expr = f"COUNT(DISTINCT {measure})"
+    elif operation in ("max", "min"):
+        value_expr = f"{operation.upper()}({measure})"
+    elif operation == "count":
         value_expr = f"COUNT({measure})"
     else:
         value_expr = f'{"SUM" if operation == "sum" else "AVG"}({measure})'
+    if operation in ("sum", "avg", "max", "min"):
         divisor = _UNIT_DIVISOR[confirmed["unit"]]
         if divisor != 1:
             value_expr = f"({value_expr} / {divisor})"
@@ -316,8 +418,7 @@ def _build_duration_sql(filters, duration, aggregate, sort, limit, schema, confi
     final = "SELECT " + ", ".join(selected) + f" FROM {base_cte}"
     if group_cols:
         final += " GROUP BY " + ", ".join(q(name) for name in group_cols)
-    if sort:
-        final += f' ORDER BY {q(sort["field"])} {sort["direction"].upper()}'
+    final += _order_sql(sort, group_cols, default_order=bool(limit))
     if limit:
         final += f' LIMIT {limit["count"]}'
     sql = "WITH " + ",\n".join(ctes) + "\n" + final
@@ -339,13 +440,13 @@ def _build_duration_sql(filters, duration, aggregate, sort, limit, schema, confi
     return sql, diagnostics_sql
 
 
-def execute_plan(file_id: str, plan: dict) -> dict:
+def execute_plan(file_id: str, plan: dict, *, question: str | None = None) -> dict:
     """Re-validate and execute a plan; raise DataError with a readable message.
 
-    Accepts a ready plan from ``agent_planner``. A plan containing
-    ``calculate_duration`` must carry confirmed timezone, cross_day, overlap
-    and unit choices; missing or invalid choices are rejected before any query
-    runs. Other plans keep the filter/aggregate/sort/limit behaviour.
+    Accepts a ready plan from ``agent_planner``. Detail plans use ``select``;
+    aggregate plans use ``aggregate``. A plan containing ``calculate_duration``
+    must carry confirmed timezone, cross_day, overlap and unit choices; missing
+    or invalid choices are rejected before any query runs.
     """
     schema = get_schema(file_id)
     candidate = plan
@@ -360,10 +461,25 @@ def execute_plan(file_id: str, plan: dict) -> dict:
     except GenerationError as exc:
         raise DataError("INVALID_ARGUMENT", str(exc)) from None
 
-    filters, duration, aggregate, sort, limit = _split_steps(checked)
+    filters, duration, select_fields, aggregate, sort, limit = _split_steps(checked)
+    if select_fields is not None:
+        if duration is not None or aggregate is not None:
+            raise DataError("INVALID_ARGUMENT", "明细查询不能与聚合或计算时长步骤组合。")
+        grain_note = _detail_grain_note(file_id, question, schema, filters, select_fields)
+        result = execute_query(file_id, _detail_sql(filters, select_fields, sort, limit))
+        note = _limit_note(sort, select_fields, limit)
+        notes = " ".join(item for item in (grain_note, note) if item)
+        if notes:
+            result["message"] = _append_note(result["message"], notes)
+        return result
+
+    if aggregate is None:
+        raise DataError("INVALID_ARGUMENT", "计划必须包含明细选择或聚合步骤。")
     if duration is None:
         units = None
-        if aggregate["measure_kind"] == "duration" and aggregate["operation"] != "count":
+        if aggregate["measure_kind"] == "duration" and aggregate["operation"] not in (
+            "count", "distinct_count",
+        ):
             allowed = set(_EXISTING_UNIT_SECONDS)
             if not isinstance(confirmed, dict) or set(confirmed) != {"input_unit", "output_unit"} or any(
                 not isinstance(confirmed[key], str) or confirmed[key] not in allowed
@@ -371,9 +487,12 @@ def execute_plan(file_id: str, plan: dict) -> dict:
             ):
                 raise DataError("INVALID_ARGUMENT", "已有时长列需要确认原始单位和输出单位。")
             units = confirmed
-        result = execute_query(file_id, _simple_sql(filters, aggregate, sort, limit, units))
+        result = execute_query(file_id, _aggregate_sql(filters, aggregate, sort, limit, units))
         if units:
             result["unit"] = units["output_unit"]
+        note = _limit_note(sort, aggregate["group_by"], limit)
+        if note:
+            result["message"] = _append_note(result["message"], note)
         return result
 
     confirmed = _require_duration_confirmations(confirmed)
@@ -392,4 +511,7 @@ def execute_plan(file_id: str, plan: dict) -> dict:
     warning = _skipped_message(offset, invalid, negative)
     if warning:
         result["message"] = (warning + " " + result["message"]).strip()
+    note = _limit_note(sort, aggregate["group_by"], limit)
+    if note:
+        result["message"] = _append_note(result["message"], note)
     return result

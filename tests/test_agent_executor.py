@@ -42,7 +42,7 @@ def test_filter_aggregate_sort_limit(sample_file):
     assert result["columns"] == ["商品类别", "value"]
     assert result["rows"] == [["食品", 650], ["家居", 532]]
     assert result["source"] == "sample_sales.csv"
-    assert result["message"] == ""
+    assert result["message"] == "空值排在最后；并列时按 商品类别 升序，仅返回前 2 行。"
 
 
 def test_filter_value_is_escaped_as_literal(sample_file):
