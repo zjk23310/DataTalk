@@ -66,7 +66,8 @@ def open_database(data: SalesFile) -> duckdb.DuckDBPyConnection:
         raise DataError("INVALID_ARGUMENT", "数据导入失败，请检查数字精度、日期和列格式。") from None
 
 
-def _cell(value):
+def result_cell(value):
+    """Serialize a SQL or derived value without losing large fixed-point numbers."""
     if isinstance(value, date):
         return value.isoformat()
     if isinstance(value, Decimal):
@@ -90,7 +91,7 @@ def _read_result(cursor, deadline: float) -> tuple[list[str], list[list]]:
             raise _timeout()
         if len(rows) >= MAX_ROWS:
             raise _resource_error()
-        row = [_cell(value) for value in record]
+        row = [result_cell(value) for value in record]
         size += len(json.dumps(row, ensure_ascii=False).encode("utf-8")) + 2
         if size > MAX_RESULT_BYTES:
             raise _resource_error()
@@ -102,13 +103,16 @@ def _timeout() -> DataError:
     return DataError("TIMEOUT", "查询超时，请缩小查询范围后重试。", 408)
 
 
-def _execute_checked(db: duckdb.DuckDBPyConnection, sql: str):
+def _execute_checked(db: duckdb.DuckDBPyConnection, sql: str, deadline: float | None = None):
     # The caller serializes access, so an interrupt can never target another query.
     statements = db.extract_statements(sql)
     if len(statements) != 1 or statements[0].type != duckdb.StatementType.SELECT:
         raise denied()
-    deadline = monotonic() + TIMEOUT_SECONDS
-    timer = Timer(TIMEOUT_SECONDS, db.interrupt)
+    now = monotonic()
+    deadline = now + TIMEOUT_SECONDS if deadline is None else min(deadline, now + TIMEOUT_SECONDS)
+    if deadline <= now:
+        raise _timeout()
+    timer = Timer(deadline - now, db.interrupt)
     db.execute("BEGIN TRANSACTION READ ONLY")
     try:
         timer.start()
@@ -123,10 +127,10 @@ def _execute_checked(db: duckdb.DuckDBPyConnection, sql: str):
         db.execute("ROLLBACK")
 
 
-def query(db: duckdb.DuckDBPyConnection, sql: str, filename: str) -> dict:
+def query(db: duckdb.DuckDBPyConnection, sql: str, filename: str, *, deadline: float | None = None) -> dict:
     checked = PolicyWarden.validate_sql(sql)
     try:
-        columns, rows = _execute_checked(db, checked)
+        columns, rows = _execute_checked(db, checked, deadline)
     except duckdb.InterruptException:
         raise _timeout() from None
     except duckdb.OutOfMemoryException:

@@ -1,6 +1,8 @@
 """Single-user, single-process data interface for the question handler."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from threading import Lock
 from uuid import uuid4
 
@@ -86,3 +88,24 @@ def execute_query(file_id: str, sql: str) -> dict:
     with _lock:
         data = _get_file(file_id)
         return query(data.db, sql, data.filename)
+
+
+@contextmanager
+def analysis_source(store, session_id: str, file_id: str):
+    """Serialize file reads and pin a verified snapshot without replacing the question file."""
+    with _lock:
+        session = store.get_session_file(session_id)
+        if session is None:
+            raise DataError("INVALID_ARGUMENT", "会话不存在或已删除。", 404)
+        if not any(f["file_id"] == file_id for f in session["files"]):
+            raise DataError("INVALID_ARGUMENT", "所选数据表不属于当前会话。", 409)
+        record, content = store.read_file(file_id)
+        if _current is not None and _current.file_id == file_id:
+            yield record, _current.schema, partial(query, _current.db, filename=_current.filename)
+            return
+        data = parse_file(record["filename"], content, sheet=record.get("sheet"))
+        db = open_database(data)
+        try:
+            yield record, data.schema, partial(query, db, filename=data.filename)
+        finally:
+            db.close()
