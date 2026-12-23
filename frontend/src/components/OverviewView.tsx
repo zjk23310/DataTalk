@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -9,10 +9,13 @@ import {
   Lock,
   Upload,
 } from 'lucide-react';
-import type { ColumnType, FileInfo } from '../types';
+import { getOverview } from '../api/history';
+import type { ColumnType, FileInfo, Overview } from '../types';
+import { formatCellValue } from '../utils/chartUtils';
 
 interface OverviewViewProps {
   currentFile: FileInfo | null;
+  sessionId: string | null;
   onNavigate: (tab: 'upload' | 'chat') => void;
 }
 
@@ -31,8 +34,34 @@ const TYPE_INFO: Record<ColumnType, { label: string; capabilities: string }> = {
   },
 };
 
-export function OverviewView({ currentFile, onNavigate }: OverviewViewProps) {
+function fieldStats(field: Overview['fields'][number]) {
+  if (field.distinct_count === 0) return '全列为空';
+  if (field.role === 'date') return `${field.min} 至 ${field.max}`;
+  if (field.role === 'measure' && field.mean != null) {
+    return `${field.min} ~ ${field.max} · 均值 ${formatCellValue(field.mean)}`;
+  }
+  return `${field.distinct_count.toLocaleString('zh-CN')} 个不同值`;
+}
+
+export function OverviewView({ currentFile, sessionId, onNavigate }: OverviewViewProps) {
   const [copied, setCopied] = useState(false);
+  const [profile, setProfile] = useState<Overview | null>(null);
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
+  const fileId = currentFile?.file_id;
+  useEffect(() => {
+    if (!fileId) return;
+    let ignore = false;
+    setProfile(null);
+    setError('');
+    void getOverview(sessionId, fileId).then(result => {
+      if (ignore) return;
+      if (!result.ok) setError(result.error.message);
+      else if (result.data.file_id === fileId && Array.isArray(result.data.fields)) setProfile(result.data);
+      else setError('概览与当前文件不匹配，请重试。');
+    });
+    return () => { ignore = true; };
+  }, [sessionId, fileId, retry]);
 
   if (!currentFile) {
     return (
@@ -44,7 +73,7 @@ export function OverviewView({ currentFile, onNavigate }: OverviewViewProps) {
           <Database size={40} className="empty-icon" />
           <h2>尚未上传数据文件</h2>
           <p className="small-text">
-            请先上传一份 CSV 或 Excel (.xlsx) 销售订单表，系统将自动解析表头、字段类型与数据行数。
+            请先上传 CSV 或 Excel (.xlsx) 文件，查看字段含义、分布和数据质量。
           </p>
           <button
             type="button"
@@ -83,7 +112,7 @@ export function OverviewView({ currentFile, onNavigate }: OverviewViewProps) {
         <div>
           <h1>数据概览</h1>
           <p className="page-subtitle">
-            按原始列顺序展示字段结构。向云端模型仅发送表名、字段名与类型，不发送明细数据行。
+            中文释义根据列名和类型推断。提问时使用原列名，便于核对结果。
           </p>
         </div>
         <div className="header-actions">
@@ -127,7 +156,7 @@ export function OverviewView({ currentFile, onNavigate }: OverviewViewProps) {
         <div className="kpi-card">
           <div className="kpi-label">数据行数</div>
           <div className="kpi-value">{currentFile.row_count.toLocaleString('zh-CN')}</div>
-          <div className="kpi-sub">已入本地内存 DuckDB 视图 sales</div>
+          <div className="kpi-sub">{profile ? `整行重复 ${profile.duplicate_count} 行` : '原表记录数'}</div>
         </div>
         <div className="kpi-card">
           <div className="kpi-label">字段总数</div>
@@ -138,6 +167,16 @@ export function OverviewView({ currentFile, onNavigate }: OverviewViewProps) {
           </div>
         </div>
       </div>
+
+      <section className="card overview-summary" aria-live="polite">
+        <h2>这张表记录了什么</h2>
+        {error ? (
+          <div role="alert" className="small-text">
+            {error} 仍可查看原始字段。{' '}
+            <button type="button" className="link-inline" onClick={() => setRetry(n => n + 1)}>重新分析</button>
+          </div>
+        ) : <p>{profile?.summary ?? '正在统计字段分布、缺失值和重复记录…'}</p>}
+      </section>
 
       {currentFile.warnings.length > 0 && (
         <div className="banner banner-warning" style={{ marginBottom: 20 }}>
@@ -156,34 +195,43 @@ export function OverviewView({ currentFile, onNavigate }: OverviewViewProps) {
       <div className="card">
         <div className="card-head-row">
           <h2>字段清单（{currentFile.columns.length} 列）</h2>
-          <span className="muted-tag">表名：sales</span>
+          <span className="muted-tag">统计时排除空值</span>
         </div>
         <div className="table-scroll">
-          <table className="data-table">
+          <table className="data-table profile-table">
             <thead>
               <tr>
-                <th style={{ width: 64 }}>序号</th>
-                <th>字段名</th>
-                <th style={{ width: 150 }}>推断类型</th>
-                <th>支持的分析操作</th>
+                <th>原列名与中文释义</th>
+                <th>类型</th>
+                <th>字段说明</th>
+                {profile && <><th>取值概况</th><th>缺失</th></>}
               </tr>
             </thead>
             <tbody>
               {currentFile.columns.map((col, idx) => {
+                const field = profile?.fields[idx];
                 const info = TYPE_INFO[col.type] ?? {
                   label: col.type,
                   capabilities: '基础筛选与展示',
                 };
                 return (
                   <tr key={col.name}>
-                    <td className="mono muted-cell">{idx + 1}</td>
                     <td>
                       <strong>{col.name}</strong>
+                      {field?.label_zh && field.label_zh !== col.name && (
+                        <div className="small-text">{field.label_zh}</div>
+                      )}
                     </td>
                     <td>
                       <span className={`type-badge type-${col.type}`}>{info.label}</span>
                     </td>
-                    <td className="small-text">{info.capabilities}</td>
+                    <td className="small-text">{field?.description ?? info.capabilities}</td>
+                    {field && <>
+                      <td>{fieldStats(field)}</td>
+                      <td className={field.missing_count ? 'missing-count' : 'muted-cell'}>
+                        {field.missing_count ? `${field.missing_count}（${(field.missing_rate * 100).toFixed(1)}%）` : '0'}
+                      </td>
+                    </>}
                   </tr>
                 );
               })}

@@ -49,9 +49,30 @@ Invoke-DataTalkAnalysis contribution ($period + @{dimension="商品类别"})
 
 ## 1. 数据概览 `overview`
 
+上传后可直接调用 `POST /api/files/overview`。该入口只接受当前内存中的文件，并核验持久化文件，返回 `session_id: null`。不会创建空会话或改变问答模式。已有会话的页面调用 `POST /api/sessions/{session_id}/analysis/overview`，按当前选中的文件校验归属和内容。两者使用同一请求体。
+
 ```json
 {"file_id":"<file_id>"}
 ```
+
+### 表和字段怎么读
+
+[overview.py](../datatalk/overview.py) 使用本地词表、分词、字段类型与已有统计结果生成解释，不增加模型请求或额外 SQL。上传及历史文件元数据只根据列名和类型生成 `suggested_questions`，打开概览后才计算全表统计。
+
+| 字段 | 含义 |
+| --- | --- |
+| `summary` | 表的可能用途、时间与数值范围、分组取值数、缺失与重复情况。多种场景同时匹配时不指定表的用途 |
+| `suggested_questions` | 根据当前表结构生成的中文问题。保留源列名，不从样本行提取筛选值。普通自然语言问题仍可能需要模型和口径确认 |
+| `fields[].name` | 原始列名。SQL、下钻和筛选始终使用该值 |
+| `fields[].label_zh` | 可选的中文参考名。常见英文支持空格、下划线、连字符及驼峰分词。未识别的英文保留原字段并返回 null |
+| `fields[].role` | `identifier` 编号、`dimension` 分类、`date` 日期、`measure` 数值指标、`text` 普通文本。角色是展示建议，原始类型不变 |
+| `fields[].description` | 说明该字段适合怎样分析或需要核对什么。数字型编号优先提示去重，日期文本提示检查格式 |
+
+上传[英文成绩样例](../data/sample_scores_en.csv) 后，`studentID`、`Class`、`exam_score`、`examDate` 应分别显示学生编号、班级、考试成绩与考试日期。8 条记录对应 4 个学生编号，整行重复 0 条，1 条成绩缺失（12.5%）。推荐问题“按 Class 分组，exam_score 的平均值是多少？”按两次考试的非空成绩计算，A 班为 90，B 班为 76.67（保留两位）。同一学生多次参加考试可能产生重复编号，不能据此删除整行。比较班级前请确认科目和考试范围。
+
+会话中提问“查看数据概览和缺失值”也会获得相同的解释，表格保留原有九列并在末尾追加“中文参考名”“字段说明”。直接查看概览不会写入聊天记录。用 `tests/test_overview.py` 验证不同场景、英文列名、未知字段、文件切换与会话隔离。
+
+### 统计口径
 
 - `row_count` 为全部导入记录数。`duplicate_count` 为总行数减去整行去重后的行数，相同记录出现三次计两条重复。`duplicate_rate` 以全部行数为分母。比较导入后的类型化值，空值在去重中按相同值处理。后续分析仍使用全部记录。
 - `fields` 依原列顺序包含 `name/type/non_null_count/missing_count/missing_rate/distinct_count`。空白单元格导入为 null，数值 0 不是缺失。不同值个数排除 null，缺失率以全部记录为分母。

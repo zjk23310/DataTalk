@@ -1,4 +1,4 @@
-import type { ApiErrorResponse, FileInfo, QuestionApiResponse, QuerySuccessResponse } from '../types';
+import type { ApiErrorResponse, FileInfo, Overview, QuestionApiResponse, QuerySuccessResponse } from '../types';
 
 export interface HistoryFile extends FileInfo { available: boolean; message: string }
 export interface HistoryMessage {
@@ -41,6 +41,10 @@ async function request<T>(path: string, method = 'GET', body?: object): Promise<
 }
 
 export const listHistory = () => request<{ sessions: HistorySummary[] }>('/api/sessions');
+export const getOverview = (sessionId: string | null, fileId: string) => request<Overview>(
+  sessionId ? `/api/sessions/${encodeURIComponent(sessionId)}/analysis/overview` : '/api/files/overview',
+  'POST', { file_id: fileId },
+);
 export const getHistory = (id: string) => request<HistorySession>(`/api/sessions/${encodeURIComponent(id)}`);
 export const createHistory = (fileId: string) => request<HistorySession>('/api/sessions', 'POST', { file_id: fileId });
 export const attachHistoryFile = (id: string, fileId: string) => request<HistorySession>(`/api/sessions/${encodeURIComponent(id)}/files`, 'POST', { file_id: fileId });

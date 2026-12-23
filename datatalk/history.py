@@ -14,6 +14,7 @@ from threading import Lock
 from uuid import uuid4
 
 from .errors import DataError
+from .overview import suggested_questions
 
 CLARIFICATION_TTL_SECONDS = 15 * 60
 MAX_SESSION_FILES = 20
@@ -627,6 +628,7 @@ class HistoryStore:
             "filename": record["filename"],
             "row_count": record["row_count"],
             "columns": record["columns"],
+            "suggested_questions": suggested_questions(record["columns"]),
             "warnings": record["warnings"],
             "size_bytes": record["size_bytes"],
             "created_at": record["created_at"],

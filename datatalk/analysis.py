@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import database
 from .errors import DataError
 from .ingestion import PUBLIC_TYPES
+from .overview import describe
 
 Name = Annotated[str, Field(min_length=1, max_length=128)]
 Month = Annotated[str, Field(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$")]
@@ -236,7 +237,7 @@ class Analysis:
                     field["histogram"] = self._histogram(field)
                 fields.append(field)
         return {"row_count": total, "duplicate_count": total - unique,
-                "duplicate_rate": (total - unique) / total, "fields": fields}
+                  "duplicate_rate": (total - unique) / total, **describe(fields, total, total - unique)}
 
     def _histogram(self, field):
         low, high = _decimal(field["min"]), _decimal(field["max"])

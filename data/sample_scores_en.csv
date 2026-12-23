@@ -1,0 +1,9 @@
+studentID,Class,Subject,Exam,examDate,exam_score
+1001,A,Math,Midterm,2026-10-15,80
+1002,A,Math,Midterm,2026-10-15,90
+1003,B,Math,Midterm,2026-10-15,70
+1004,B,Math,Midterm,2026-10-15,85
+1001,A,Math,Final,2026-12-15,90
+1002,A,Math,Final,2026-12-15,100
+1003,B,Math,Final,2026-12-15,75
+1004,B,Math,Final,2026-12-15,

@@ -24,8 +24,8 @@ const RULE_HINTS: Record<string, Record<string, string>> = {
     amount: '按“订单金额”字段聚合，适合比较营收贡献',
   },
   order_status: {
-    completed: '推荐：排除已取消订单，反映真实成交业绩',
-    all: '包含已完成与已取消订单，反映全量下单规模',
+    completed: '只统计订单状态为“已完成”的记录',
+    all: '保留所有订单状态，包括已取消和待处理的记录',
   },
   input_unit: {
     seconds: '原始数据中的数值按秒解释',
@@ -128,6 +128,7 @@ export function ClarificationCard({
       )}
 
       <div className="clarification-prompt">{prompt}</div>
+      {!isLocked && <p className="small-text">选择与你的问题相符的一项，再确认继续。若不确定，可先取消并查看数据概览。</p>}
 
       {isResolved ? (
         <div className="resolved-choice-summary">

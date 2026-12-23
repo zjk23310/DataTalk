@@ -40,6 +40,9 @@ class Bin(BaseModel):
 
 class FieldProfile(BaseModel):
     name: str
+    label_zh: str | None
+    role: Literal["identifier", "measure", "date", "dimension", "text"]
+    description: str
     type: Literal["string", "number", "date"]
     non_null_count: int
     missing_count: int
@@ -53,6 +56,8 @@ class FieldProfile(BaseModel):
 
 
 class OverviewResult(AnalysisResult):
+    summary: str
+    suggested_questions: list[str]
     row_count: int
     duplicate_count: int
     duplicate_rate: float
@@ -91,7 +96,11 @@ class ContributionResult(ComparisonResult):
     rows: list[list[Number | None]]
 
 
-def run_analysis(session_id: str, file_id: str, prepare: Callable[[Analysis], AnalysisInput]) -> dict:
+class UploadOverviewResult(OverviewResult):
+    session_id: None
+
+
+def run_analysis(session_id: str | None, file_id: str, prepare: Callable[[Analysis], AnalysisInput]) -> dict:
     """Shared execution path for structured requests and server-side chat plans."""
     source = analysis_source(get_store(), session_id, file_id)
     with source as (record, schema, query), localcontext() as ctx:

@@ -7,6 +7,7 @@ export interface ColumnInfo {
 
 export interface FileInfo {
   file_id: string;
+  suggested_questions?: string[];
   filename: string;
   row_count: number;
   size_bytes?: number;
@@ -15,6 +16,23 @@ export interface FileInfo {
   format?: 'csv' | 'xlsx';
   sheet?: string;
   sheets?: string[];
+}
+
+export interface Overview {
+  file_id: string;
+  summary: string;
+  duplicate_count: number;
+  fields: (ColumnInfo & {
+    label_zh: string | null;
+    role: 'identifier' | 'measure' | 'date' | 'dimension' | 'text';
+    description: string;
+    missing_count: number;
+    missing_rate: number;
+    distinct_count: number;
+    min?: number | string;
+    max?: number | string;
+    mean?: number;
+  })[];
 }
 
 export type ErrorCode =
@@ -94,6 +112,8 @@ export interface QuerySuccessResponse {
   chart_type?: ChartKind | 'table' | null;
   chart?: ChartResultHint | null;
   summary?: string;
+  context_reset?: boolean;
+  analysis_action?: 'overview' | 'comparison' | 'contribution' | 'drilldown';
   chart_columns?: string[];
   chart_rows?: CellValue[][];
   session_id?: string;

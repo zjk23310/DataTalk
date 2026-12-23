@@ -11,7 +11,6 @@ import {
 import type { HistoryFile } from '../api/history';
 import type { ChatItem, FileInfo, QuestionMode, SqlDrawerPayload } from '../types';
 import { getAgentExampleQuestions } from '../utils/agent';
-import { EXAMPLE_QUESTIONS } from '../utils/errorMeta';
 import { ClarificationCard } from './ClarificationCard';
 import { ErrorCard } from './ErrorCard';
 import { ResultCard } from './ResultCard';
@@ -144,8 +143,9 @@ export function ChatView({
   }
 
   const activeFile = files.find((file) => file.file_id === selectedFileId) ?? currentFile;
-  const examples =
-    questionMode === 'agent' ? getAgentExampleQuestions(activeFile.columns) : EXAMPLE_QUESTIONS;
+  const suggestions = activeFile.suggested_questions?.length
+    ? activeFile.suggested_questions : getAgentExampleQuestions(activeFile.columns);
+  const examples = questionMode === 'agent' ? [...suggestions, '查看数据概览和缺失值'] : suggestions;
   const modeLocked = busy || hasPendingClarification;
 
   const handleSubmit = (e?: React.FormEvent) => {
@@ -289,9 +289,8 @@ export function ChatView({
             ))}
           </div>
           <p className="small-text">
-            点击文件名切换当前分析对象；也可比较全部数据表。支持 CSV 与 Excel (.xlsx)，单次上传不超过 100 MB；
-            单个会话累计不超过 100 MB，最多 20 个数据表。多表支持记录数、同名数值列合计，以及指定格式的按应用时长比较；
-            请确认字段、单位和统计范围一致。
+            点击文件名切换分析对象。每个会话最多 20 张表，合计不超过 100 MB。
+            {files.length > 1 && ' 比较多表前，请确认指标含义和单位一致。'}
           </p>
           {attachError && <div className="banner banner-danger" role="alert">{attachError}</div>}
         </div>
@@ -301,9 +300,8 @@ export function ChatView({
           <div className="chat-welcome">
             <h2>用中文向 {activeFile.filename} 提问</h2>
             <p className="small-text">
-              {questionMode === 'agent'
-                ? '可在上方切换当前分析的数据表，支持明细字段选择、筛选、排序、数量限制、汇总、平均值、计数、去重计数、最大值/最小值和时间差分析；多表可点击“比较全部数据表”或在提问中写出文件名。系统会先生成工具计划，缺少计算口径时先请你确认，再执行并返回结果与 SQL。'
-                : '支持汇总、筛选、分组、排序与月度趋势；遇“销量”或订单范围不明确时，系统会先弹出候选口径请你确认。'}
+              先说想看哪个字段、怎么算，再补充筛选范围或分组方式。遇到需要确认的口径，请选中符合数据含义的选项并提交。
+              {questionMode === 'agent' && ' 得到结果后，可以继续追问或输入“重置上下文”开始新的分析。'}
             </p>
 
             <div className="starter-section">
@@ -386,7 +384,7 @@ export function ChatView({
                   key={item.id}
                   originalQuestion={item.originalQuestion}
                   error={item.error}
-                  columns={currentFile.columns}
+                  columns={activeFile.columns}
                   examples={examples}
                   onRetry={(q) => onSendQuestion(q)}
                   onSelectExample={handleFillExample}
@@ -401,6 +399,19 @@ export function ChatView({
       </div>
 
       <form className="chat-composer" onSubmit={handleSubmit}>
+        {items.length > 0 && !busy && !hasPendingClarification && !fileUnavailable && (
+          <details className="question-picker" key={activeFile.file_id}>
+            <summary>查看当前表的推荐问题</summary>
+            <div className="quick-chip-row">
+              {examples.map(q => (
+                <button key={q} type="button" className="quick-chip" onClick={event => {
+                  event.currentTarget.closest('details')?.removeAttribute('open');
+                  handleFillExample(q);
+                }}>{q}</button>
+              ))}
+            </div>
+          </details>
+        )}
         {hasPendingClarification && (
           <div className="composer-lock-hint">
             请先在上方澄清卡片中选择分析口径（或点击取消），再发起新提问。
@@ -416,7 +427,7 @@ export function ChatView({
             placeholder={
               hasPendingClarification
                 ? '等待确认上方口径选项…'
-                : `输入中文问题，例如：${examples[0] ?? '各商品类别的销售额分别是多少？'}（Enter 发送，Shift+Enter 换行）`
+                : `试着问“${examples[0]}”（Enter 发送，Shift+Enter 换行）`
             }
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {

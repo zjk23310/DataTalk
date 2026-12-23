@@ -14,7 +14,7 @@ import {
   Table2,
 } from 'lucide-react';
 import type { ConfirmedStep, QuerySuccessResponse, SqlDrawerPayload } from '../types';
-import { extractPlanFilters, formatAgentPlanSteps } from '../utils/agent';
+import { answerSummary, extractPlanFilters, formatAgentPlanSteps } from '../utils/agent';
 import {
   buildCsvContent,
   chartSpecFromHint,
@@ -73,14 +73,14 @@ export function ResultCard({
   );
   const kpi = useMemo(() => inferKpiSummary(data.columns, data.rows), [data.columns, data.rows]);
   const filters = useMemo(() => {
-    if (data.filters && data.filters.length > 0) {
+    if (data.filters && (data.filters.length || data.analysis_action)) {
       return data.filters;
     }
     if (data.plan) {
       return extractPlanFilters(data.plan);
     }
     return extractFiltersFromSql(data.sql);
-  }, [data.filters, data.plan, data.sql]);
+  }, [data.filters, data.plan, data.sql, data.analysis_action]);
 
   const mergedClarifications = useMemo(() => {
     const out: Record<string, string> = {};
@@ -99,8 +99,11 @@ export function ResultCard({
     [confirmedSteps, data],
   );
   const planSteps = useMemo(() => formatAgentPlanSteps(data.plan), [data.plan]);
+  const summary = answerSummary(data, resultUnit);
   const planHasSelect = Boolean(data.plan?.steps?.some((step) => step.tool === 'select'));
-  const noFilterLabel = planHasSelect
+  const noFilterLabel = data.analysis_action === 'comparison' || data.analysis_action === 'contribution'
+    ? '按所选月份比较，无其他筛选条件'
+    : planHasSelect
     ? '全表明细（无 WHERE 筛选）'
     : data.plan
       ? '全表汇总（无 WHERE 筛选）'
@@ -177,6 +180,10 @@ export function ResultCard({
   const clarificationEntries = Object.entries(mergedClarifications);
   const isEmpty = data.rows.length === 0;
 
+  if (data.context_reset) {
+    return <div className="assistant-card" role="status">{data.message}</div>;
+  }
+
   return (
     <div className="assistant-card result-card">
       <div className="result-header">
@@ -236,7 +243,7 @@ export function ResultCard({
         </div>
       </div>
 
-      {data.summary && <p className="result-summary">{data.summary}</p>}
+      {summary && <p className="result-summary">{summary}</p>}
       {!isEmpty && data.message ? (
         <div className="banner banner-warning" style={{ marginBottom: 14 }}>
           <AlertTriangle size={16} />
@@ -256,7 +263,7 @@ export function ResultCard({
             </div>
           ) : (
             <>
-              {kpi && (
+              {kpi && !summary && (
                 <div className="kpi-callout">
                   {kpi.secondaryLabel && (
                     <div className="kpi-callout-meta">

@@ -91,14 +91,18 @@ def execute_query(file_id: str, sql: str) -> dict:
 
 
 @contextmanager
-def analysis_source(store, session_id: str, file_id: str):
+def analysis_source(store, session_id: str | None, file_id: str):
     """Serialize file reads and pin a verified snapshot without replacing the question file."""
     with _lock:
-        session = store.get_session_file(session_id)
-        if session is None:
-            raise DataError("INVALID_ARGUMENT", "会话不存在或已删除。", 404)
-        if not any(f["file_id"] == file_id for f in session["files"]):
-            raise DataError("INVALID_ARGUMENT", "所选数据表不属于当前会话。", 409)
+        if session_id is None:
+            # Before the first chat, only the active file may be profiled.
+            _get_file(file_id)
+        else:
+            session = store.get_session_file(session_id)
+            if session is None:
+                raise DataError("INVALID_ARGUMENT", "会话不存在或已删除。", 404)
+            if not any(f["file_id"] == file_id for f in session["files"]):
+                raise DataError("INVALID_ARGUMENT", "所选数据表不属于当前会话。", 409)
         record, content = store.read_file(file_id)
         if _current is not None and _current.file_id == file_id:
             yield record, _current.schema, partial(query, _current.db, filename=_current.filename)

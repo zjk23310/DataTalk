@@ -48,6 +48,13 @@ const data: QuerySuccessResponse = {
 };
 
 describe('ResultCard chart semantics', () => {
+  it('shows reset confirmation once without a query or duration explanation', () => {
+    const reset = {...data, context_reset: true, message: '已重置上下文', columns: ['说明'], rows: [['已重置上下文']]};
+    act(() => {
+      root.render(<ResultCard originalQuestion="重置上下文" data={reset} confirmedSteps={[]} onOpenSql={() => {}} />);
+    });
+    expect(container.textContent).toBe('已重置上下文');
+  });
   it('uses the recommended chart tab and switches to the requested semantic view', () => {
     act(() => {
       root.render(
