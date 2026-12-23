@@ -38,6 +38,17 @@
 {"status":"error","code":"INVALID_ARGUMENT","message":"列名重复，请将重复列重命名后再上传。"}
 ```
 
+## 会话内数据分析（B，已实现）
+
+四个接口均使用 `POST /api/sessions/{session_id}/analysis/` 加下表路径，JSON 请求体必须带本会话的 `file_id`。使用原表字段和结构化参数。成功结果包含 `scope`、`source`、`sheet`、`warnings` 和实际执行的 `sql_statements`。见[参数、响应、点击下钻及验算示例](B-analysis.md)。
+
+| 路径后缀 | 用途 | 主要结果 |
+| --- | --- | --- |
+| `overview` | 全表数据概览 | 行数、重复数、字段缺失率、基本统计及直方图 |
+| `drilldown` | 保留筛选条件，按指定字段分组 | `columns`、`rows`、`sql`、匹配行数与缺失数 |
+| `comparison` | 自然月环比或同比 | `baseline`、`current`、`change`、`change_rate` |
+| `contribution` | 对合计或计数的差额做分组拆分 | 对比结果及按绝对变化量降序的 `columns`、`rows` |
+
 ## B 与 A 的 Python 接口
 
 ### 已可用

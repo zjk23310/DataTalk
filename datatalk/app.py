@@ -13,6 +13,7 @@ from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from .agent_api import router as agent_router
+from .analysis_api import router as analysis_router
 from .data_service import upload_file as upload_data_file
 from .errors import DataError
 from .history import get_store
@@ -35,6 +36,7 @@ app.add_middleware(
 app.include_router(question_router)
 app.include_router(agent_router)
 app.include_router(session_router)
+app.include_router(analysis_router)
 MAX_REQUEST_BYTES = MAX_FILE_BYTES + 64 * 1024
 
 
