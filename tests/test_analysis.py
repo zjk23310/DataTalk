@@ -70,7 +70,12 @@ def test_drilldown_month_category_region_and_back(client):
     source = session(client)
     parent = {**METRIC, "group_by": ["订单日期"], "month_field": "订单日期"}
     months = post(client, source, "drilldown", parent)
-    assert months["rows"][0] == ["2026-02-01", 540]
+    assert months["rows"] == [
+        ["2026-01-01", 248],
+        ["2026-02-01", 540],
+        ["2026-03-01", 504],
+        ["2026-04-01", 140],
+    ]
     child = {**METRIC, "group_by": ["商品类别"], "filters": [
         DONE, {"field": "订单日期", "operator": "month", "value": "2026-02"}]}
     categories = post(client, source, "drilldown", child)

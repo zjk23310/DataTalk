@@ -193,12 +193,24 @@ class Analysis:
             expressions.append(expr)
         where = " WHERE " + " AND ".join(filters) if filters else ""
         positions = ", ".join(str(i + 1) for i in range(len(groups)))
+        if request.month_field is not None:
+            month_position = groups.index(request.month_field) + 1
+            order_parts = [f"{month_position} ASC NULLS LAST"]
+            order_parts.extend(
+                f"{i + 1} ASC NULLS LAST"
+                for i, name in enumerate(groups)
+                if name != request.month_field
+            )
+            order_parts.append(f"{len(groups) + 1} DESC NULLS LAST")
+            order_by = ", ".join(order_parts)
+        else:
+            order_by = f"{len(groups) + 1} DESC NULLS LAST, {positions}"
         label = "value"
         while label in groups:
             label += "_"
         rows = self._run(
             f'SELECT {", ".join(expressions)}, {metric} AS "{label}", COUNT(*), COUNT({column}) '
-            f"FROM sales{where} GROUP BY {positions} ORDER BY {len(groups)+1} DESC NULLS LAST, {positions}"
+            f"FROM sales{where} GROUP BY {positions} ORDER BY {order_by}"
         )
         missing = sum(row[-2] - row[-1] for row in rows)
         if missing:
