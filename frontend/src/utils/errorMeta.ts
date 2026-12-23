@@ -14,12 +14,7 @@ export interface ErrorBehavior {
 }
 
 export const EXAMPLE_QUESTIONS: string[] = [
-  '已完成订单的销售总额是多少？',
-  '各商品类别的销售额分别是多少？',
-  '按月份展示销售额变化趋势。',
-  '销售额最高的前五个商品是什么？',
-  '哪个商品销量最高？',
-  '已完成订单有多少笔？',
+  '这张表有多少条记录？',
 ];
 
 const ERROR_META_MAP: Record<ErrorCode, ErrorBehavior> = {

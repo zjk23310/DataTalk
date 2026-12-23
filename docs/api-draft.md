@@ -38,6 +38,12 @@
 {"status":"error","code":"INVALID_ARGUMENT","message":"列名重复，请将重复列重命名后再上传。"}
 ```
 
+## 上传后概览与推荐问题
+
+- 上传响应和历史会话的 `file`、`files[]` 新增 `suggested_questions: string[]`。只使用字段名和类型生成问题，切换文件后读取对应文件的列表。原始 `columns` 结构不变。
+- 尚未创建会话时，调用 `POST /api/files/overview`，请求体为 `{"file_id":"<当前文件 ID>"}`。仅接受当前内存文件，旧 ID 返回 404。成功响应与会话概览一致，`session_id` 为 null。已有会话时使用下节接口。
+- 两种概览均新增 `summary`、`suggested_questions` 和 `fields[]` 内的 `label_zh`、`role`、`description`。聊天概览复用相同字段，在原表格末尾追加中文参考名与字段说明。详见[概览字段与限制](B-analysis.md#1-数据概览-overview)。
+
 ## 会话内数据分析（B，已实现）
 
 四个接口均使用 `POST /api/sessions/{session_id}/analysis/` 加下表路径，JSON 请求体必须带本会话的 `file_id`。使用原表字段和结构化参数。成功结果包含 `scope`、`source`、`sheet`、`warnings` 和实际执行的 `sql_statements`。见[参数、响应、点击下钻及验算示例](B-analysis.md)。

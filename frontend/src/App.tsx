@@ -66,6 +66,7 @@ export function App() {
   const [sessionFiles, setSessionFiles] = useState<HistoryFile[]>([]);
   const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
+  const activeFile = sessionFiles.find(file => file.file_id === selectedFileId) ?? currentFile;
 
   const refreshHistory = useCallback(async () => {
     setHistoryLoading(true);
@@ -416,7 +417,7 @@ export function App() {
         </div>
 
         <div className="header-right">
-          {currentFile && (
+          {activeFile && (
             <button
               type="button"
               className="header-file-pill"
@@ -424,9 +425,9 @@ export function App() {
               title="查看当前数据概览"
             >
               <FileSpreadsheet size={14} />
-              <span>{currentFile.filename}</span>
+              <span>{activeFile.filename}</span>
               <span className="header-file-meta">
-                {currentFile.row_count} 行
+                {activeFile.row_count} 行
                 {sessionFiles.length > 1 ? ` · ${sessionFiles.length} 个数据表` : ''}
               </span>
             </button>
@@ -473,7 +474,7 @@ export function App() {
                 >
                   <Database size={17} />
                   <span className="nav-label">数据概览</span>
-                  {currentFile && <span className="nav-count">{currentFile.columns.length}</span>}
+                  {activeFile && <span className="nav-count">{activeFile.columns.length}</span>}
                 </button>
               </li>
               <li>
@@ -535,7 +536,8 @@ export function App() {
             />
           )}
           {activeTab === 'overview' && (
-            <OverviewView currentFile={currentFile} onNavigate={setActiveTab} />
+            <OverviewView key={activeFile?.file_id} currentFile={activeFile} sessionId={agentSessionId}
+              onNavigate={setActiveTab} />
           )}
           {activeTab === 'chat' && (
             <ChatView

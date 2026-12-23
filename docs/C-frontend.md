@@ -65,8 +65,8 @@ cd ..
 | 模块 | 实现内容 | 对应约定 |
 | --- | --- | --- |
 | 上传数据 (`UploadView`) | 拖拽/点击选择 CSV / Excel (.xlsx) 文件，使用 `FormData` 提交 `POST /api/files`；Excel 默认读取第一张可见工作表，上传接口支持 `sheet` 参数；展示行数、列数、格式、当前工作表、`warnings` 与字段预览；失败保留上一份文件；右上角问号展开快速开始指南；下方展示历史上传的数据 | `docs/api-draft.md` 上传约定 |
-| 数据概览 (`OverviewView`) | 按 CSV 原始列顺序展示字段名、类型标签（文本/数值/日期）与支持的分析操作；展示最小出站说明 | `docs/scope.md`、`docs/api-draft.md` |
-| 对话分析 (`ChatView`) | Agent/经典模式切换；按当前文件类型推荐问题（含明细记录示例）；消息时间线、模式化加载态、45 秒客户端超时保护；说明支持明细、筛选、排序、数量限制、汇总、极值、去重计数和时间差分析 | `docs/plan.md` M1/M2、Agent 接口 |
+| 数据概览 (`OverviewView`) | 选中表的概述、原列名、中文释义、类型、字段说明、取值范围和缺失情况。接口失败时保留字段并提供重试 | [B 模块概览](B-analysis.md#1-数据概览-overview) |
+| 对话分析 (`ChatView`) | 两种模式均使用选中表的推荐问题，Agent 额外提供本地概览。已有对话可在输入框上方展开示例并编辑。结果卡优先展示后端摘要，否则按实际计划和返回值说明聚合或明细 | `docs/api-draft.md`、Agent 接口 |
 | Agent 澄清 (`ClarificationCard`) | 展示连续澄清问题与选项，提交选项键 `choice`；为原始单位/输出单位/时区/跨天/重叠/输出单位提供规则提示；展示已确认分析口径和失效状态 | `docs/api-draft.md` Agent 提问 |
 | 结果卡与图表 (`ResultCard`, `ChartPanel`) | 展示来源、分析步骤、确认口径、结果单位、筛选条件；分析步骤包含所选字段、聚合操作/字段/分组、排序方向与数量限制；单值 KPI；按数据语义推荐柱状图、横向柱状图、折线图或差值图，并按后端 `chart` 语义和可用视图动态切换；多分组维度图表；较长分类自动使用横向条形图；图表范围说明；列排序、CSV 导出、空结果和跳过记录提示 | `docs/agent-executor.md`、`docs/api-draft.md` |
 | SQL 抽屉 (`SqlDrawer`) | 侧滑审计抽屉，含深色 SQL 高亮、行号、一键复制、只读校验标识、数据来源、已确认口径与筛选条件提取；支持 Agent 生成的 CTE/窗口 SQL | `docs/plan.md`、`docs/agent-executor.md` |

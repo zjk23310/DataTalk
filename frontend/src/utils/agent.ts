@@ -1,21 +1,5 @@
-import type { AgentPlan, AgentPlanStep, ColumnInfo } from '../types';
-
-const AGENT_SALES_EXAMPLES = [
-  '已完成订单的订单金额合计是多少？',
-  '各商品类别的订单金额合计是多少？',
-  '订单金额合计最高的前五个商品是什么？',
-  '列出订单金额最高的前五条记录，展示订单编号、订单日期、订单金额',
-  '已完成订单包含多少种商品？',
-  '已完成订单有多少笔？',
-];
-
-const AGENT_TIME_EXAMPLES = [
-  '各应用的使用时长是多少？',
-  '浏览器每天的使用时长是多少？',
-  '各应用的使用时长前五名',
-  '列出开始时间最早的 5 条记录，展示应用、开始时间、结束时间',
-  '每天的使用时长是多少？',
-];
+import type { AgentPlan, AgentPlanStep, ColumnInfo, QuerySuccessResponse } from '../types';
+import { formatCellValue } from './chartUtils';
 
 const AGENT_TOOL_LABELS: Record<string, string> = {
   filter: '筛选',
@@ -44,6 +28,41 @@ function textList(value: unknown): string[] {
 function fieldList(fields: string[], max = 4): string {
   const shown = fields.slice(0, max).join('、');
   return fields.length > max ? `${shown} 等 ${fields.length} 个字段` : shown;
+}
+
+/** Summarize only observed output. A limited or unsorted first row is not necessarily the leader. */
+export function answerSummary(data: QuerySuccessResponse, unit: string | null): string {
+  if (data.summary) return data.summary;
+  if (!data.rows.length) return '';
+  const steps = data.plan?.steps ?? [];
+  const aggregate = steps.find(step => step.tool === 'aggregate')?.arguments;
+  const [first] = data.rows;
+  const size = data.rows.length;
+  if (aggregate) {
+    const operation = String(aggregate.operation);
+    const groups = textList(aggregate.group_by);
+    const measure = aggregate.measure === 'duration_seconds' ? '时长' : String(aggregate.measure);
+    const label = operation === 'count' ? '非空记录数'
+      : operation === 'distinct_count' ? '不同非空值数量'
+      : operation === 'sum' ? '合计' : AGGREGATE_OPERATION_LABELS[operation];
+    if (label && first.length === groups.length + 1) {
+      const value = first[groups.length];
+      const scope = groups.length
+        ? `按${groups.join('、')}分组，返回 ${size} 组。以${first.slice(0, -1).map(v => v == null ? '空值' : formatCellValue(v)).join('、')}为例，`
+        : '';
+      return scope + (value == null ? `「${measure}」没有可用的统计值。`
+        : `「${measure}」的${label}为 ${formatCellValue(value)}${unit ?? ''}。`);
+    }
+  }
+  if (steps.some(step => step.tool === 'select')) {
+    const sort = steps.find(step => step.tool === 'sort')?.arguments;
+    const order = sort ? `，按「${sort.field}」${sort.direction === 'asc' ? '升序' : '降序'}排列` : '';
+    return `返回 ${size} 条明细${order}，展示${fieldList(data.columns)}。`;
+  }
+  if (size === 1 && first.length === 1 && first[0] != null) {
+    return `「${data.columns[0]}」的查询结果为 ${formatCellValue(first[0])}。`;
+  }
+  return '';
 }
 
 function formatStep(step: AgentPlanStep): string {
@@ -152,13 +171,13 @@ export function extractPlanFilters(plan?: AgentPlan | null): string[] {
   return filters;
 }
 
+// Older uploads may not carry server-generated suggestions.
 export function getAgentExampleQuestions(columns: ColumnInfo[]): string[] {
-  const names = columns.map((column) => column.name);
-  const hasStart = names.some((name) => /(开始|起始|start)/i.test(name));
-  const hasEnd = names.some((name) => /(结束|终止|end)/i.test(name));
-  const hasDuration = names.some((name) => /(时长|用时|耗时|duration|time_spent)/i.test(name));
-  if ((hasStart && hasEnd) || hasDuration) {
-    return [...AGENT_TIME_EXAMPLES];
+  const number = columns.find(c => c.type === 'number' && !/编号|编码|学号|id$/i.test(c.name));
+  if (number) return [`${number.name}的最大值是多少？`, `${number.name}的最小值是多少？`];
+  const names = columns.map(c => c.name);
+  if (['应用', '开始时间', '结束时间'].every(name => names.includes(name))) {
+    return ['各应用的使用时长是多少？'];
   }
-  return [...AGENT_SALES_EXAMPLES];
+  return names.length ? [`${names[0]}有多少个不同的非空值？`] : ['这张表有多少条记录？'];
 }

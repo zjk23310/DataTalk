@@ -13,11 +13,13 @@ from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from .agent_api import router as agent_router
-from .analysis_api import router as analysis_router
+from .analysis import AnalysisInput
+from .analysis_api import UploadOverviewResult, router as analysis_router, run_analysis
 from .data_service import upload_file as upload_data_file
 from .errors import DataError
 from .history import get_store
 from .ingestion import MAX_FILE_BYTES, TOO_LARGE
+from .overview import suggested_questions
 from .question_api import router as question_router
 from .session_api import router as session_router
 
@@ -51,6 +53,7 @@ class FileInfo(BaseModel):
     row_count: int
     size_bytes: int = 0
     columns: list[ColumnInfo]
+    suggested_questions: list[str]
     warnings: list[str]
     format: Literal["csv", "xlsx"] = "csv"
     sheet: str | None = None
@@ -99,7 +102,15 @@ _UPLOAD_BODY = {"requestBody": {"required": True, "content": {
 
 
 def _upload_and_persist(filename: str, content: bytes, sheet: str | None = None) -> dict:
-    return upload_data_file(filename, content, sheet=sheet, persist=get_store().save_upload)
+    info = upload_data_file(filename, content, sheet=sheet, persist=get_store().save_upload)
+    return {**info, "suggested_questions": suggested_questions(info["columns"])}
+
+
+@app.post("/api/files/overview", response_model=UploadOverviewResult,
+          response_model_exclude_unset=True, tags=["数据分析"])
+def upload_overview(request: AnalysisInput):
+    """在创建会话之前查看当前上传表的概览，不创建会话或聊天记录。"""
+    return run_analysis(None, request.file_id, lambda _: request)
 
 
 @app.post("/api/files", response_model=FileInfo, openapi_extra=_UPLOAD_BODY,

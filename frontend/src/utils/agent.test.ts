@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ColumnInfo } from '../types';
 import {
+  answerSummary,
   createSessionId,
   extractPlanFilters,
   formatAgentPlanSteps,
@@ -56,7 +57,7 @@ describe('agent utilities', () => {
     ).toEqual(['"订单状态" = \'已完成\'', '"订单金额" >= 100']);
   });
 
-  it('selects time examples for start/end or duration data and sales examples otherwise', () => {
+  it('uses only available columns if server recommendations are missing', () => {
     const timeColumns: ColumnInfo[] = [
       { name: '应用', type: 'string' },
       { name: '开始时间', type: 'string' },
@@ -75,6 +76,21 @@ describe('agent utilities', () => {
       { name: '订单金额', type: 'number' },
     ];
     expect(getAgentExampleQuestions(salesColumns)[0]).toContain('订单金额');
+    expect(getAgentExampleQuestions([{name: '学号', type: 'number'}])).toEqual(['学号有多少个不同的非空值？']);
+  });
+
+  it('describes returned groups without mistaking the first row for a maximum', () => {
+    const result = {
+      status: 'success' as const, source: 'marks.csv', message: '', sql: '',
+      columns: ['科目', 'value'], rows: [['语文', 0], ['数学', 90]],
+      plan: {status: 'ready', steps: [{tool: 'aggregate', arguments: {
+        measure: '成绩', operation: 'avg', group_by: ['科目'],
+      }}]},
+    };
+    expect(answerSummary(result, null)).toBe('按科目分组，返回 2 组。以语文为例，「成绩」的平均值为 0。');
+    expect(answerSummary({...result, rows: [['语文', null]]}, null)).toContain('没有可用的统计值');
+    expect(answerSummary({...result, summary: '已有概览'}, null)).toBe('已有概览');
+    expect(answerSummary({...result, rows: []}, null)).toBe('');
   });
 
   it('creates a non-empty unique session id', () => {

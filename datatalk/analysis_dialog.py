@@ -367,10 +367,12 @@ def _present(result, action):
     result["sql"] = ";\n".join(result["sql_statements"])
     result["filters"] = [f"{f['field']} {f['operator']} {f.get('value')}" for f in scope.get("filters", [])]
     if action == "overview":
-        keys = ("name", "type", "missing_count", "missing_rate", "distinct_count", "min", "max", "sum", "mean")
-        result["columns"] = ["字段", "类型", "缺失数", "缺失率", "不同值数", "最小值", "最大值", "合计", "均值"]
+        keys = ("name", "type", "missing_count", "missing_rate", "distinct_count", "min", "max", "sum", "mean",
+                "label_zh", "description")
+        result["columns"] = ["字段", "类型", "缺失数", "缺失率", "不同值数", "最小值", "最大值", "合计", "均值",
+                             "中文参考名", "字段说明"]
         result["rows"] = [[field.get(key) for key in keys] for field in result["fields"]]
-        summary = f"全表共 {result['row_count']} 行，整行重复 {result['duplicate_count']} 行。"
+        summary = result["summary"]
     else:
         metric = (scope["measure"] or "记录") + _LABELS[scope["operation"]]
         if action == "drilldown":

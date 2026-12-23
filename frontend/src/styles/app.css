@@ -981,6 +981,32 @@ code,
 }
 
 /* Overview View */
+.overview-summary p,
+.result-summary {
+  font-size: 15px;
+  line-height: 1.8;
+  color: var(--slate-700);
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.result-summary {
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  border-left: 3px solid var(--blue-600);
+  background: var(--blue-50);
+}
+
+.profile-table td {
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+  min-width: 100px;
+}
+
+.profile-table td:nth-child(3) { min-width: 180px; }
+.profile-table .missing-count { color: var(--amber-800); }
+.kpi-value-sm span { overflow: hidden; text-overflow: ellipsis; }
+
 .kpi-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1206,6 +1232,7 @@ code,
 }
 
 .starter-card {
+  overflow-wrap: anywhere;
   text-align: left;
   background: #fff;
   border: 1px solid var(--slate-300);
@@ -1803,6 +1830,17 @@ code,
   padding: 12px 28px 16px;
   flex: none;
 }
+
+.question-picker {
+  font-size: 13px;
+  color: var(--blue-700);
+  margin-bottom: 8px;
+  max-height: 25vh;
+  overflow-y: auto;
+}
+
+.question-picker summary { cursor: pointer; }
+.question-picker .quick-chip { overflow-wrap: anywhere; }
 
 .composer-lock-hint {
   font-size: 12.5px;
