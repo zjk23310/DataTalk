@@ -9,9 +9,11 @@ import {
   Upload,
 } from 'lucide-react';
 import type { HistoryFile } from '../api/history';
+import { fetchExcelSheets } from '../api/client';
 import type { ChatItem, FileInfo, QuestionMode, SqlDrawerPayload } from '../types';
 import { getAgentExampleQuestions } from '../utils/agent';
 import { ClarificationCard } from './ClarificationCard';
+import { DeepAnalysisPanel } from './DeepAnalysisPanel';
 import { ErrorCard } from './ErrorCard';
 import { ResultCard } from './ResultCard';
 
@@ -25,9 +27,10 @@ interface ChatViewProps {
   classicUnavailable: boolean;
   files: HistoryFile[];
   selectedFileId: string;
+  sessionId: string | null;
   onSelectFile: (fileId: string) => void;
   attachError: string | null;
-  onAttachFile: (files: File[]) => Promise<void>;
+  onAttachFile: (files: File[], sheet?: string) => Promise<boolean>;
   onModeChange: (mode: QuestionMode) => void;
   onSendQuestion: (question: string) => void;
   onConfirmClarification: (
@@ -40,6 +43,11 @@ interface ChatViewProps {
   onClearChat: () => void;
   onOpenSql: (payload: SqlDrawerPayload) => void;
   onNavigate: (tab: 'upload' | 'overview') => void;
+  ensureSessionId: (fileId: string) => Promise<string | null>;
+}
+
+function fileOptionLabel(file: { filename: string; sheet?: string }): string {
+  return file.sheet ? `${file.filename}（${file.sheet}）` : file.filename;
 }
 
 function LoadingCard({
@@ -96,6 +104,7 @@ export function ChatView({
   classicUnavailable,
   files,
   selectedFileId,
+  sessionId,
   onSelectFile,
   attachError,
   onAttachFile,
@@ -106,15 +115,63 @@ export function ChatView({
   onClearChat,
   onOpenSql,
   onNavigate,
+  ensureSessionId,
 }: ChatViewProps) {
   const [input, setInput] = useState('');
+  const [attachSheet, setAttachSheet] = useState('');
+  const [pendingAttachFiles, setPendingAttachFiles] = useState<File[] | null>(null);
+  const [attachSheets, setAttachSheets] = useState<string[] | null>(null);
+  const [attachSheetsLoading, setAttachSheetsLoading] = useState(false);
+  const [attachSheetsError, setAttachSheetsError] = useState<string | null>(null);
+  const [attachSheetsReload, setAttachSheetsReload] = useState(0);
+  const pendingAttachXlsx =
+    pendingAttachFiles?.find((file) => /\.xlsx$/i.test(file.name)) ?? null;
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const attachInputRef = useRef<HTMLInputElement | null>(null);
 
+  const activeFileIdForTimeline =
+    files.find((file) => file.file_id === selectedFileId)?.file_id ??
+    currentFile?.file_id ??
+    null;
+  const visibleItemCount = items.filter(
+    (item) => !item.fileId || item.fileId === activeFileIdForTimeline,
+  ).length;
+
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [items.length]);
+    bottomRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' });
+  }, [visibleItemCount, activeFileIdForTimeline]);
+
+  useEffect(() => {
+    if (!pendingAttachXlsx) {
+      setAttachSheets(null);
+      setAttachSheetsLoading(false);
+      setAttachSheetsError(null);
+      return;
+    }
+    let cancelled = false;
+    setAttachSheets([]);
+    setAttachSheet('');
+    setAttachSheetsLoading(true);
+    setAttachSheetsError(null);
+    void fetchExcelSheets(pendingAttachXlsx).then((result) => {
+      if (cancelled) {
+        return;
+      }
+      setAttachSheetsLoading(false);
+      if (result.ok) {
+        setAttachSheets(result.data.sheets);
+      } else {
+        setAttachSheets([]);
+        setAttachSheetsError(
+          `${result.error.code}：${result.error.message}${result.error.httpStatus ? `（HTTP ${result.error.httpStatus}）` : ''}`,
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingAttachXlsx, attachSheetsReload]);
 
   if (!currentFile) {
     return (
@@ -143,10 +200,47 @@ export function ChatView({
   }
 
   const activeFile = files.find((file) => file.file_id === selectedFileId) ?? currentFile;
+  const datasetOptions: HistoryFile[] = files.some((file) => file.file_id === activeFile.file_id)
+    ? files
+    : [{ ...activeFile, available: true, message: '' }];
+  const visibleItems = items.filter(
+    (item) => !item.fileId || item.fileId === activeFile.file_id,
+  );
   const suggestions = activeFile.suggested_questions?.length
     ? activeFile.suggested_questions : getAgentExampleQuestions(activeFile.columns);
   const examples = questionMode === 'agent' ? [...suggestions, '查看数据概览和缺失值'] : suggestions;
   const modeLocked = busy || hasPendingClarification;
+  const pendingAttachIsXlsx = Boolean(pendingAttachXlsx);
+  const pendingAttachAllCsv = Boolean(
+    pendingAttachFiles?.length &&
+      pendingAttachFiles.every((file) => /\.csv$/i.test(file.name)),
+  );
+  const attachSheetDisabled = Boolean(pendingAttachFiles?.length) && !pendingAttachIsXlsx;
+  const attachSelectDisabled =
+    busy ||
+    attachSheetsLoading ||
+    Boolean(attachSheetsError) ||
+    !(attachSheets && attachSheets.length > 0);
+
+  const confirmAttachFiles = async () => {
+    if (!pendingAttachFiles?.length || busy) {
+      return;
+    }
+    if (pendingAttachIsXlsx && (attachSheetsLoading || attachSheetsError)) {
+      return;
+    }
+    const sheet = pendingAttachIsXlsx ? attachSheet.trim() || undefined : undefined;
+    const ok = await onAttachFile(pendingAttachFiles, sheet);
+    if (ok) {
+      setPendingAttachFiles(null);
+      setAttachSheet('');
+    }
+  };
+
+  const cancelPendingAttach = () => {
+    setPendingAttachFiles(null);
+    setAttachSheet('');
+  };
 
   const handleSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -168,7 +262,21 @@ export function ChatView({
       <div className="chat-topbar">
         <div className="chat-dataset-pill">
           <FileSpreadsheet size={16} className="icon-blue" />
-          <strong>{activeFile.filename}</strong>
+          <select
+            className="dataset-pill-select"
+            aria-label="切换当前数据表"
+            title="切换当前分析的数据表"
+            value={activeFile.file_id}
+            disabled={busy}
+            onChange={(event) => onSelectFile(event.target.value)}
+          >
+            {datasetOptions.map((file) => (
+              <option key={file.file_id} value={file.file_id} disabled={!file.available}>
+                {fileOptionLabel(file)}
+                {file.available ? '' : '（不可用）'}
+              </option>
+            ))}
+          </select>
           <span className="muted-sep">·</span>
           <span>
             {activeFile.row_count.toLocaleString('zh-CN')} 行 / {activeFile.columns.length} 列
@@ -214,7 +322,7 @@ export function ChatView({
           >
             更换文件
           </button>
-          {items.length > 0 && (
+          {visibleItems.length > 0 && (
             <button
               type="button"
               className="btn btn-ghost btn-sm"
@@ -236,9 +344,12 @@ export function ChatView({
             accept=".csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             className="sr-only"
             onChange={(e) => {
-              const files = e.target.files ? Array.from(e.target.files) : [];
+              const picked = e.target.files ? Array.from(e.target.files) : [];
               e.target.value = '';
-              if (files.length) void onAttachFile(files);
+              if (picked.length) {
+                // 先停在待添加状态：可核对工作表选择（CSV 会提示不支持并置灰输入），确认后再上传。
+                setPendingAttachFiles(picked);
+              }
             }}
           />
           <div className="dataset-attach-head">
@@ -282,12 +393,110 @@ export function ChatView({
                   size={14}
                   className={file.file_id === selectedFileId ? 'icon-blue' : 'icon-muted'}
                 />
-                <span>{file.filename}</span>
+                <span title={file.sheet ? `${file.filename} · 工作表 ${file.sheet}` : file.filename}>
+                  {file.filename}
+                  {file.sheet ? `（${file.sheet}）` : ''}
+                </span>
                 {file.file_id === selectedFileId && <span className="muted-tag">当前分析</span>}
                 {!file.available && <span className="muted-tag">不可用</span>}
               </button>
             ))}
           </div>
+          {pendingAttachFiles && pendingAttachFiles.length > 0 && (
+            <div className="dataset-attach-extra">
+              <label
+                className={
+                  attachSheetDisabled ? 'sheet-field sheet-field-disabled' : 'sheet-field'
+                }
+              >
+                <span>
+                  {attachSheetDisabled ? '工作表名称（CSV 不可用）' : 'Excel 工作表名称（可选）'}
+                </span>
+                {attachSheetDisabled ? (
+                  <input
+                    type="text"
+                    value=""
+                    disabled
+                    aria-label="工作表名称"
+                    aria-disabled="true"
+                    placeholder="CSV 不支持选择工作表"
+                  />
+                ) : (
+                  <select
+                    aria-label="工作表名称"
+                    value={attachSheet}
+                    disabled={attachSelectDisabled}
+                    onChange={(event) => setAttachSheet(event.target.value)}
+                  >
+                    <option value="">
+                      {attachSheetsLoading
+                        ? '正在读取工作表列表…'
+                        : attachSheetsError
+                          ? '读取工作表列表失败'
+                          : attachSheets && attachSheets.length > 0
+                            ? `默认（首个可见工作表：${attachSheets[0]}）`
+                            : '默认读取首个可见工作表'}
+                    </option>
+                    {!attachSheetsLoading &&
+                      !attachSheetsError &&
+                      (attachSheets ?? []).map((name) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
+                  </select>
+                )}
+              </label>
+              <span className="small-text">
+                {attachSheetDisabled
+                  ? '已选 CSV 文件，CSV 不支持选择工作表，工作表名称输入已置灰；确认后将直接作为一张数据表加入会话。'
+                  : '已读取所选 Excel 的可见工作表列表，不选择则默认读取首个可见工作表。一个选定工作表计 1 个数据表配额。'}
+              </span>
+            </div>
+          )}
+          {pendingAttachIsXlsx && attachSheetsError && (
+            <p className="sheet-inspect-error" role="alert">
+              {attachSheetsError}{' '}
+              <button
+                type="button"
+                className="link-inline"
+                disabled={busy}
+                onClick={() => setAttachSheetsReload((count) => count + 1)}
+              >
+                重试读取
+              </button>
+            </p>
+          )}
+          {pendingAttachFiles && pendingAttachFiles.length > 0 && (
+            <div className="pending-attach-row" role="group" aria-label="待添加的数据表">
+              <span className="small-text pending-attach-summary">
+                已选择：{pendingAttachFiles.map((file) => file.name).join('、')}
+                {pendingAttachAllCsv ? '（CSV 不支持选择工作表）' : ''}
+              </span>
+              <div className="pending-attach-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={busy}
+                  onClick={cancelPendingAttach}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={
+                    busy ||
+                    (pendingAttachIsXlsx && (attachSheetsLoading || Boolean(attachSheetsError)))
+                  }
+                  onClick={() => void confirmAttachFiles()}
+                >
+                  {busy ? <Loader2 size={14} className="spin" /> : <Upload size={14} />}
+                  {busy ? '处理中…' : pendingAttachAllCsv ? '添加 CSV 数据表' : '确认添加'}
+                </button>
+              </div>
+            </div>
+          )}
           <p className="small-text">
             点击文件名切换分析对象。每个会话最多 20 张表，合计不超过 100 MB。
             {files.length > 1 && ' 比较多表前，请确认指标含义和单位一致。'}
@@ -296,7 +505,13 @@ export function ChatView({
         </div>
         {fileUnavailable && <div className="banner banner-warning" role="alert">{fileUnavailable} 历史结果仍可查看。</div>}
         {questionMode === 'classic' && <p className="small-text">经典 SQL 问答不会保存到历史会话。</p>}
-        {items.length === 0 ? (
+        <DeepAnalysisPanel
+          key={activeFile.file_id}
+          file={activeFile}
+          sessionId={sessionId}
+          ensureSessionId={ensureSessionId}
+        />
+        {visibleItems.length === 0 ? (
           <div className="chat-welcome">
             <h2>用中文向 {activeFile.filename} 提问</h2>
             <p className="small-text">
@@ -324,7 +539,7 @@ export function ChatView({
           </div>
         ) : (
           <div className="chat-timeline">
-            {items.map((item) => {
+            {visibleItems.map((item) => {
               if (item.kind === 'user') {
                 return (
                   <div key={item.id} className="user-row">
@@ -369,6 +584,10 @@ export function ChatView({
                 );
               }
               if (item.kind === 'result') {
+                const resultFileId = item.data.scope?.file_id ?? item.data.file_id;
+                const resultFile = resultFileId
+                  ? files.find((file) => file.file_id === resultFileId)
+                  : undefined;
                 return (
                   <ResultCard
                     key={item.id}
@@ -376,6 +595,9 @@ export function ChatView({
                     data={item.data}
                     confirmedSteps={item.confirmedSteps}
                     onOpenSql={onOpenSql}
+                    sessionId={sessionId}
+                    fileColumns={resultFile?.available ? resultFile.columns : null}
+                    resetKey={`${sessionId ?? ''}:${selectedFileId}`}
                   />
                 );
               }
@@ -399,7 +621,7 @@ export function ChatView({
       </div>
 
       <form className="chat-composer" onSubmit={handleSubmit}>
-        {items.length > 0 && !busy && !hasPendingClarification && !fileUnavailable && (
+        {visibleItems.length > 0 && !busy && !hasPendingClarification && !fileUnavailable && (
           <details className="question-picker" key={activeFile.file_id}>
             <summary>查看当前表的推荐问题</summary>
             <div className="quick-chip-row">

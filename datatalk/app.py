@@ -18,7 +18,7 @@ from .analysis_api import UploadOverviewResult, router as analysis_router, run_a
 from .data_service import upload_file as upload_data_file
 from .errors import DataError
 from .history import get_store
-from .ingestion import MAX_FILE_BYTES, TOO_LARGE
+from .ingestion import MAX_FILE_BYTES, TOO_LARGE, list_xlsx_sheets
 from .overview import suggested_questions
 from .question_api import router as question_router
 from .session_api import router as session_router
@@ -66,6 +66,12 @@ class UploadError(BaseModel):
     message: str
 
 
+class SheetListResult(BaseModel):
+    format: Literal["xlsx"] = "xlsx"
+    sheets: list[str]
+    default_sheet: str
+
+
 @app.exception_handler(DataError)
 async def handle_data_error(request: Request, exc: DataError):
     return JSONResponse(exc.as_dict(), status_code=exc.http_status)
@@ -106,11 +112,43 @@ def _upload_and_persist(filename: str, content: bytes, sheet: str | None = None)
     return {**info, "suggested_questions": suggested_questions(info["columns"])}
 
 
+def _inspect_sheets(filename: str, content: bytes) -> dict:
+    sheets = list_xlsx_sheets(filename, content)
+    return {"format": "xlsx", "sheets": sheets, "default_sheet": sheets[0]}
+
+
 @app.post("/api/files/overview", response_model=UploadOverviewResult,
           response_model_exclude_unset=True, tags=["数据分析"])
 def upload_overview(request: AnalysisInput):
     """在创建会话之前查看当前上传表的概览，不创建会话或聊天记录。"""
     return run_analysis(None, request.file_id, lambda _: request)
+
+
+@app.post("/api/files/sheets", response_model=SheetListResult, openapi_extra=_UPLOAD_BODY,
+          responses={400: {"model": UploadError}, 413: {"model": UploadError}})
+async def inspect_file_sheets(request: Request):
+    """只读取 .xlsx 的可见工作表名称，不解析数据、不持久化、不替换当前文件。"""
+    invalid = "请使用 multipart/form-data，在 file 字段上传一个 Excel (.xlsx) 文件。"
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "multipart/form-data":
+        raise DataError("INVALID_ARGUMENT", invalid)
+    try:
+        if int(request.headers.get("content-length", "0")) > MAX_REQUEST_BYTES:
+            raise _TooLarge(TOO_LARGE)
+        parser = _UploadParser(request.headers, _bounded_body(request), max_files=1, max_fields=0)
+        form = await parser.parse()
+    except _TooLarge:
+        raise DataError("RESOURCE_EXCEEDED", TOO_LARGE, 413) from None
+    except (MultiPartException, ValueError, LookupError):
+        raise DataError("INVALID_ARGUMENT", invalid) from None
+
+    try:
+        file = form.get("file")
+        if not parser.complete or not isinstance(file, UploadFile) or not file.filename:
+            raise DataError("INVALID_ARGUMENT", invalid)
+        content = await file.read(MAX_FILE_BYTES + 1)
+    finally:
+        await form.close()
+    return await run_in_threadpool(_inspect_sheets, file.filename, content)
 
 
 @app.post("/api/files", response_model=FileInfo, openapi_extra=_UPLOAD_BODY,

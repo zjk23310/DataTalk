@@ -2,13 +2,14 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Database,
   FileSpreadsheet,
+  History as HistoryIcon,
   MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
   Upload,
 } from 'lucide-react';
 import { postQuestion, uploadCsvFile } from './api/client';
-import { askHistory, attachHistoryFile, createHistory, getHistory, listHistory, type HistoryFile, type HistorySummary } from './api/history';
+import { askHistory, attachHistoryFile, createHistory, deleteHistory, getHistory, listHistory, type HistoryFile, type HistorySummary } from './api/history';
 import { historyToChat } from './utils/history';
 import { HistoryView } from './components/HistoryView';
 import { ChatView } from './components/ChatView';
@@ -105,16 +106,36 @@ export function App() {
     setHistoryLoading(false);
   };
 
+  const activeChatFileId = selectedFileId ?? currentFile?.file_id ?? null;
   const hasPendingClarification = useMemo(
     () =>
       chatItems.some(
         (item) =>
           item.kind === 'clarification' &&
           !item.resolvedChoiceKey &&
-          !item.expiredOrCancelled,
+          !item.expiredOrCancelled &&
+          (!item.fileId || item.fileId === activeChatFileId),
       ),
-    [chatItems],
+    [chatItems, activeChatFileId],
   );
+
+  const handleDeleteSession = useCallback(async (id: string) => {
+    const result = await deleteHistory(id);
+    if (!result.ok) {
+      setHistoryError(result.error.message);
+      return;
+    }
+    if (id === agentSessionId) {
+      setAgentSessionId(null);
+      setChatItems([]);
+      setSqlDrawer(null);
+      setRestored(false);
+      setSessionFiles(currentFile ? [asHistoryFile(currentFile)] : []);
+      setSelectedFileId(currentFile?.file_id ?? null);
+    }
+    setHistoryError(null);
+    void refreshHistory();
+  }, [agentSessionId, currentFile, refreshHistory]);
 
   const applyUploadSuccess = useCallback((fileInfo: FileInfo) => {
     // Per api-draft.md: new successful upload immediately invalidates old ID,
@@ -131,26 +152,27 @@ export function App() {
     setAttachError(null);
   }, []);
 
-  const handleAttachFiles = async (files: File[]) => {
-    if (!currentFile || busy || files.length === 0) return;
+  const handleAttachFiles = async (files: File[], sheet?: string): Promise<boolean> => {
+    if (!currentFile || busy || files.length === 0) return false;
     if (sessionFiles.length + files.length > MAX_DATA_TABLES) {
       setAttachError(`单个会话最多 ${MAX_DATA_TABLES} 个数据表，当前还能添加 ${Math.max(0, MAX_DATA_TABLES - sessionFiles.length)} 个。`);
-      return;
+      return false;
     }
     const selectedBytes = files.reduce((total, file) => total + file.size, 0);
     const existingBytes = sessionFiles.reduce((total, file) => total + (file.size_bytes ?? 0), 0);
     if (existingBytes + selectedBytes > MAX_UPLOAD_MB * 1024 * 1024) {
       setAttachError('所选文件加入后会使会话累计大小超过 100 MB，请分批添加或精简文件。');
-      return;
+      return false;
     }
     setBusy(true);
     setAttachError(null);
     let attachedAny = false;
+    const trimmedSheet = typeof sheet === 'string' ? sheet.trim() : '';
     try {
       let id = agentSessionId;
       if (!id) {
         const created = await createHistory(currentFile.file_id);
-        if (!created.ok) { setAttachError(created.error.message); return; }
+        if (!created.ok) { setAttachError(created.error.message); return false; }
         id = created.data.session_id;
         setAgentSessionId(id);
         setQuestionMode('agent');
@@ -160,7 +182,10 @@ export function App() {
           setAttachError(`“${file.name}”超过单次上传 ${MAX_UPLOAD_MB} MB 上限。`);
           break;
         }
-        const uploaded = await uploadCsvFile(file);
+        const isXlsx = /\.xlsx$/i.test(file.name);
+        const uploaded = await uploadCsvFile(file, {
+          sheet: isXlsx && trimmedSheet ? trimmedSheet : undefined,
+        });
         if (!uploaded.ok) { setAttachError(uploaded.error.message); break; }
         const attached = await attachHistoryFile(id, uploaded.data.file_id);
         if (!attached.ok) { setAttachError(attached.error.message); break; }
@@ -172,24 +197,47 @@ export function App() {
       if (attachedAny) setRestored(true);
       void refreshHistory();
     } finally { setBusy(false); }
+    return attachedAny;
   };
 
-  const handleUploadFile = async (file: File) => {
+  const handleUploadFile = async (file: File, sheet?: string): Promise<boolean> => {
     setUploading(true);
     setUploadError(null);
+    const trimmedSheet = typeof sheet === 'string' ? sheet.trim() : '';
+    const isXlsx = /\.xlsx$/i.test(file.name);
     try {
-      const result = await uploadCsvFile(file);
+      const result = await uploadCsvFile(file, {
+        sheet: isXlsx && trimmedSheet ? trimmedSheet : undefined,
+      });
       if (result.ok) {
         applyUploadSuccess(result.data);
         void refreshHistory();
-      } else {
-        // Per api-draft.md: failed upload preserves previous valid file.
-        setUploadError(result.error);
+        return true;
       }
+      // Per api-draft.md: failed upload preserves previous valid file.
+      setUploadError(result.error);
+      return false;
     } finally {
       setUploading(false);
     }
   };
+
+  const ensureAgentSession = useCallback(
+    async (fileId: string): Promise<string | null> => {
+      if (agentSessionId) {
+        return agentSessionId;
+      }
+      const created = await createHistory(fileId);
+      if (!created.ok) {
+        setAttachError(created.error.message);
+        return null;
+      }
+      setAgentSessionId(created.data.session_id);
+      setQuestionMode('agent');
+      return created.data.session_id;
+    },
+    [agentSessionId],
+  );
 
   const appendApiOutcome = (
     loadingId: string,
@@ -198,18 +246,32 @@ export function App() {
     confirmedSteps: ConfirmedStep[],
     stepNumber: number,
     mode: QuestionMode,
+    fallbackFileId: string,
+    userItemId?: string,
   ) => {
     if (response.status !== 'error' && typeof response.session_id === 'string' && response.session_id) {
       setAgentSessionId(response.session_id);
     }
+    const outcomeFileId =
+      response.status === 'success'
+        ? response.file_id ?? response.scope?.file_id ?? response.context?.file_id ?? fallbackFileId
+        : fallbackFileId;
     setChatItems((prev) => {
-      const withoutLoading = prev.filter((item) => item.id !== loadingId);
+      let withoutLoading = prev.filter((item) => item.id !== loadingId);
+      if (response.status === 'success' && userItemId && outcomeFileId !== fallbackFileId) {
+        withoutLoading = withoutLoading.map((item) =>
+          item.id === userItemId && item.kind === 'user'
+            ? { ...item, fileId: outcomeFileId }
+            : item,
+        );
+      }
 
       if (response.status === 'clarification_required') {
         const card: ChatItem = {
           id: nextId('clarify'),
           kind: 'clarification',
           mode,
+          fileId: fallbackFileId,
           originalQuestion,
           clarificationId: response.clarification_id,
           sessionId: response.session_id,
@@ -227,6 +289,7 @@ export function App() {
         const resultCard: ChatItem = {
           id: nextId('result'),
           kind: 'result',
+          fileId: outcomeFileId,
           originalQuestion,
           data: response,
           confirmedSteps,
@@ -238,6 +301,7 @@ export function App() {
       const errorCard: ChatItem = {
         id: nextId('error'),
         kind: 'error',
+        fileId: fallbackFileId,
         originalQuestion,
         error: response,
         timestamp: nowTime(),
@@ -256,9 +320,11 @@ export function App() {
     }
 
     const mode = questionMode;
+    const targetFileId = selectedFileId ?? currentFile.file_id;
     const userItem: ChatItem = {
       id: nextId('user'),
       kind: 'user',
+      fileId: targetFileId,
       text: trimmed,
       timestamp: nowTime(),
     };
@@ -267,6 +333,7 @@ export function App() {
       id: loadingId,
       kind: 'loading',
       mode,
+      fileId: targetFileId,
       question: trimmed,
       startedAt: Date.now(),
       stepLabel: mode === 'agent' ? '正在生成分析计划并检查口径…' : '正在解析问题并检查口径…',
@@ -282,7 +349,7 @@ export function App() {
         if (!sessionId) {
           const created = await createHistory(currentFile.file_id);
           if (!created.ok) {
-            appendApiOutcome(loadingId, trimmed, created.error, [], 1, mode);
+            appendApiOutcome(loadingId, trimmed, created.error, [], 1, mode, targetFileId);
             return;
           }
           sessionId = created.data.session_id;
@@ -290,12 +357,12 @@ export function App() {
         }
         response = await askHistory(sessionId, {
           question: trimmed,
-          file_id: selectedFileId ?? currentFile.file_id,
+          file_id: targetFileId,
         });
       } else {
         response = await postQuestion({ file_id: currentFile.file_id, question: trimmed });
       }
-      appendApiOutcome(loadingId, trimmed, response, [], 1, mode);
+      appendApiOutcome(loadingId, trimmed, response, [], 1, mode, targetFileId, userItem.id);
     } finally {
       setBusy(false);
     }
@@ -319,6 +386,7 @@ export function App() {
       return;
     }
 
+    const targetFileId = target.fileId ?? selectedFileId ?? currentFile.file_id;
     const updatedSteps: ConfirmedStep[] = [
       ...target.previousSteps,
       {
@@ -340,6 +408,7 @@ export function App() {
         id: loadingId,
         kind: 'loading',
         mode: target.mode,
+        fileId: targetFileId,
         question: target.originalQuestion,
         startedAt: Date.now(),
         stepLabel:
@@ -393,6 +462,7 @@ export function App() {
         updatedSteps,
         target.stepNumber + 1,
         target.mode,
+        targetFileId,
       );
     } finally {
       setBusy(false);
@@ -520,8 +590,10 @@ export function App() {
         </aside>
 
         <main className="app-main">
-          {activeTab === 'history' && <HistoryView sessions={historySessions} loading={historyLoading} error={historyError} onRefresh={() => void refreshHistory()} onOpen={(id) => void openHistory(id)} />}
-          {activeTab === 'upload' && (
+          <div className="tab-panel" hidden={activeTab !== 'history'}>
+            <HistoryView sessions={historySessions} loading={historyLoading} error={historyError} onRefresh={() => void refreshHistory()} onOpen={(id) => void openHistory(id)} onDelete={handleDeleteSession} />
+          </div>
+          <div className="tab-panel" hidden={activeTab !== 'upload'}>
             <UploadView
               currentFile={currentFile}
               uploading={uploading}
@@ -534,12 +606,12 @@ export function App() {
               onUploadFile={handleUploadFile}
               onNavigate={(tab) => { if (!busy) setActiveTab(tab); }}
             />
-          )}
-          {activeTab === 'overview' && (
+          </div>
+          <div className="tab-panel" hidden={activeTab !== 'overview'}>
             <OverviewView key={activeFile?.file_id} currentFile={activeFile} sessionId={agentSessionId}
               onNavigate={setActiveTab} />
-          )}
-          {activeTab === 'chat' && (
+          </div>
+          <div className="tab-panel tab-panel-chat" hidden={activeTab !== 'chat'}>
             <ChatView
               currentFile={currentFile}
               items={chatItems}
@@ -550,6 +622,7 @@ export function App() {
               classicUnavailable={restored || Boolean(agentSessionId) || sessionFiles.length > 1}
               files={sessionFiles}
               selectedFileId={selectedFileId ?? currentFile?.file_id ?? ''}
+              sessionId={agentSessionId}
               onSelectFile={setSelectedFileId}
               attachError={attachError}
               onAttachFile={handleAttachFiles}
@@ -570,10 +643,50 @@ export function App() {
               }}
               onOpenSql={setSqlDrawer}
               onNavigate={(tab) => { if (!busy) setActiveTab(tab); }}
+              ensureSessionId={ensureAgentSession}
             />
-          )}
+          </div>
         </main>
       </div>
+
+      <nav className="mobile-tabbar" aria-label="手机端主导航">
+        <button
+          type="button"
+          className={activeTab === 'upload' ? 'mobile-tab mobile-tab-active' : 'mobile-tab'}
+          disabled={busy || historyLoading || uploading}
+          onClick={() => setActiveTab('upload')}
+        >
+          <Upload size={19} />
+          <span>上传数据</span>
+        </button>
+        <button
+          type="button"
+          className={activeTab === 'overview' ? 'mobile-tab mobile-tab-active' : 'mobile-tab'}
+          disabled={busy || historyLoading || uploading}
+          onClick={() => setActiveTab('overview')}
+        >
+          <Database size={19} />
+          <span>数据概览</span>
+        </button>
+        <button
+          type="button"
+          className={activeTab === 'chat' ? 'mobile-tab mobile-tab-active' : 'mobile-tab'}
+          disabled={busy || historyLoading || uploading}
+          onClick={() => setActiveTab('chat')}
+        >
+          <MessageSquare size={19} />
+          <span>对话分析</span>
+        </button>
+        <button
+          type="button"
+          className={activeTab === 'history' ? 'mobile-tab mobile-tab-active' : 'mobile-tab'}
+          disabled={busy || uploading || historyLoading}
+          onClick={() => { setActiveTab('history'); void refreshHistory(); }}
+        >
+          <HistoryIcon size={19} />
+          <span>历史会话</span>
+        </button>
+      </nav>
 
       <SqlDrawer payload={sqlDrawer} onClose={() => setSqlDrawer(null)} />
     </div>

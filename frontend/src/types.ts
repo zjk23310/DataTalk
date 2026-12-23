@@ -18,6 +18,12 @@ export interface FileInfo {
   sheets?: string[];
 }
 
+export interface HistogramBin {
+  lower: number | string;
+  upper: number | string;
+  count: number;
+}
+
 export interface Overview {
   file_id: string;
   summary: string;
@@ -32,6 +38,8 @@ export interface Overview {
     min?: number | string;
     max?: number | string;
     mean?: number;
+    sum?: number | string;
+    histogram?: HistogramBin[] | null;
   })[];
 }
 
@@ -79,6 +87,78 @@ export interface ClarificationResponse {
 
 export type CellValue = string | number | boolean | null;
 
+export type AnalysisOperation = 'sum' | 'avg' | 'min' | 'max' | 'count';
+
+export type AnalysisFilterOperator =
+  | 'eq'
+  | 'ne'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'is_null'
+  | 'not_null'
+  | 'month';
+
+export interface AnalysisFilter {
+  field: string;
+  operator: AnalysisFilterOperator;
+  value?: string | number | null;
+}
+
+export interface AnalysisScope {
+  file_id: string;
+  operation: AnalysisOperation;
+  measure?: string | null;
+  filters?: AnalysisFilter[];
+  group_by?: string[];
+  month_field?: string | null;
+  date_field?: string;
+  month?: string;
+  comparison?: 'mom' | 'yoy';
+  dimension?: string;
+}
+
+export interface AnalysisPeriod {
+  start: string;
+  end: string;
+  row_count: number;
+  missing_count: number;
+  value: number | string | null;
+}
+
+export interface AnalysisCommonResponse {
+  status: 'success';
+  session_id: string;
+  file_id: string;
+  source: string;
+  sheet?: string | null;
+  scope: AnalysisScope;
+  sql_statements: string[];
+  warnings: string[];
+}
+
+export interface DrilldownResponse extends AnalysisCommonResponse {
+  columns: string[];
+  rows: CellValue[][];
+  row_count: number;
+  missing_count: number;
+  sql: string;
+  message: string;
+}
+
+export interface ComparisonResponse extends AnalysisCommonResponse {
+  baseline: AnalysisPeriod;
+  current: AnalysisPeriod;
+  change: number | string | null;
+  change_rate: number | null;
+}
+
+export interface ContributionResponse extends ComparisonResponse {
+  columns: string[];
+  rows: CellValue[][];
+}
+
 export type ChartKind = 'bar' | 'horizontalBar' | 'line' | 'difference';
 
 export interface ChartSeriesData {
@@ -119,6 +199,16 @@ export interface QuerySuccessResponse {
   session_id?: string;
   unit?: string;
   plan?: AgentPlan;
+  file_id?: string;
+  sheet?: string | null;
+  warnings?: string[];
+  scope?: AnalysisScope;
+  sql_statements?: string[];
+  baseline?: AnalysisPeriod;
+  current?: AnalysisPeriod;
+  change?: number | string | null;
+  change_rate?: number | null;
+  context?: { file_id?: string } | null;
 }
 
 export type QuestionApiResponse =
@@ -138,6 +228,7 @@ export type ChatItem =
       id: string;
       kind: 'user';
       text: string;
+      fileId?: string;
       timestamp: string;
     }
   | {
@@ -145,6 +236,7 @@ export type ChatItem =
       kind: 'loading';
       mode: QuestionMode;
       question: string;
+      fileId?: string;
       startedAt: number;
       stepLabel: string;
     }
@@ -152,6 +244,7 @@ export type ChatItem =
       id: string;
       kind: 'clarification';
       mode: QuestionMode;
+      fileId?: string;
       originalQuestion: string;
       clarificationId: string;
       sessionId?: string;
@@ -169,6 +262,7 @@ export type ChatItem =
   | {
       id: string;
       kind: 'result';
+      fileId?: string;
       originalQuestion: string;
       data: QuerySuccessResponse;
       confirmedSteps: ConfirmedStep[];
@@ -177,6 +271,7 @@ export type ChatItem =
   | {
       id: string;
       kind: 'error';
+      fileId?: string;
       originalQuestion: string;
       error: ApiErrorResponse;
       timestamp: string;

@@ -2,6 +2,7 @@
 
 from datetime import date
 from io import BytesIO
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -10,6 +11,8 @@ from openpyxl import Workbook
 
 from datatalk import data_service, history
 from datatalk.app import app
+
+DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 
 SUMMARY_PLAN = {
     "status": "ready",
@@ -75,6 +78,63 @@ def simulate_restart():
         data_service._current.db.close()
     data_service._current = None
     history.reset_store()
+
+
+def test_sheet_inspection_lists_visible_sheets_without_persisting(client):
+    content = (DATA_DIR / "sample_sales_sheets.xlsx").read_bytes()
+    mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+    response = client.post("/api/files/sheets", files={"file": ("sample_sales_sheets.xlsx", content, mime)})
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "format": "xlsx",
+        "sheets": ["订单明细", "类别汇总", "地区汇总"],
+        "default_sheet": "订单明细",
+    }
+    # 只读列出工作表：不创建文件 ID、不写入历史会话
+    assert "file_id" not in response.json()
+    assert client.get("/api/sessions").json()["sessions"] == []
+
+    corrupt = client.post("/api/files/sheets", files={"file": ("bad.xlsx", b"not an xlsx", mime)})
+    assert_invalid(corrupt, "无法读取 .xlsx")
+    csv = client.post("/api/files/sheets", files={"file": ("sales.csv", b"a\n1", "text/csv")})
+    assert_invalid(csv, ".xlsx")
+
+
+def test_sample_multi_sheet_workbook_fixture_supports_sheet_selection(client):
+    content = (DATA_DIR / "sample_sales_sheets.xlsx").read_bytes()
+
+    default = upload(client, name="sample_sales_sheets.xlsx", content=content)
+    assert default.status_code == 200, default.text
+    first = default.json()
+    assert first["format"] == "xlsx"
+    assert first["sheet"] == "订单明细"
+    assert first["sheets"] == ["订单明细", "类别汇总", "地区汇总"]
+    assert first["row_count"] == 12
+    assert [column["name"] for column in first["columns"]] == [
+        "订单编号", "订单日期", "商品名称", "商品类别",
+        "销售地区", "销售数量", "订单金额", "订单状态",
+    ]
+    assert first["columns"][1]["type"] == "date"
+    assert first["columns"][6]["type"] == "number"
+
+    summary = upload(client, name="sample_sales_sheets.xlsx", content=content, sheet="类别汇总")
+    assert summary.status_code == 200, summary.text
+    summary_data = summary.json()
+    assert summary_data["sheet"] == "类别汇总"
+    assert summary_data["sheets"] == ["订单明细", "类别汇总", "地区汇总"]
+    assert summary_data["row_count"] == 3
+    assert [column["name"] for column in summary_data["columns"]] == [
+        "商品类别", "订单笔数", "订单金额合计", "已完成订单金额",
+    ]
+
+    region = upload(client, name="sample_sales_sheets.xlsx", content=content, sheet="地区汇总")
+    assert region.status_code == 200, region.text
+    assert region.json()["sheet"] == "地区汇总"
+    assert region.json()["row_count"] == 3
+
+    hidden = upload(client, name="sample_sales_sheets.xlsx", content=content, sheet="隐藏说明")
+    assert_invalid(hidden, "不存在或不可见")
 
 
 def test_xlsx_reads_first_visible_sheet_and_preserves_schema(client):

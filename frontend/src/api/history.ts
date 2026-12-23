@@ -4,6 +4,7 @@ export interface HistoryFile extends FileInfo { available: boolean; message: str
 export interface HistoryMessage {
   message_id: string;
   question: string;
+  file_id?: string | null;
   status: 'pending' | 'clarification_required' | 'success' | 'error';
   clarification: { id: string; question: string; options: Record<string, string>; clarification_id: string; expires_at: string } | null;
   confirmed: Record<string, string>;
@@ -48,6 +49,7 @@ export const getOverview = (sessionId: string | null, fileId: string) => request
 export const getHistory = (id: string) => request<HistorySession>(`/api/sessions/${encodeURIComponent(id)}`);
 export const createHistory = (fileId: string) => request<HistorySession>('/api/sessions', 'POST', { file_id: fileId });
 export const attachHistoryFile = (id: string, fileId: string) => request<HistorySession>(`/api/sessions/${encodeURIComponent(id)}/files`, 'POST', { file_id: fileId });
+export const deleteHistory = (id: string) => request<{ status: string }>(`/api/sessions/${encodeURIComponent(id)}`, 'DELETE');
 export async function askHistory(
   id: string,
   body: { question?: string; clarification_id?: string; choice?: string; file_id?: string; file_ids?: string[] },

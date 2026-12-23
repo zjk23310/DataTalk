@@ -204,7 +204,7 @@ export function OverviewView({ currentFile, sessionId, onNavigate }: OverviewVie
                 <th>原列名与中文释义</th>
                 <th>类型</th>
                 <th>字段说明</th>
-                {profile && <><th>取值概况</th><th>缺失</th></>}
+                {profile && <><th>取值概况</th><th>数值分布</th><th>缺失</th></>}
               </tr>
             </thead>
             <tbody>
@@ -214,6 +214,8 @@ export function OverviewView({ currentFile, sessionId, onNavigate }: OverviewVie
                   label: col.type,
                   capabilities: '基础筛选与展示',
                 };
+                const histogram = field?.histogram ?? [];
+                const histogramMax = Math.max(0, ...histogram.map((bin) => bin.count));
                 return (
                   <tr key={col.name}>
                     <td>
@@ -228,6 +230,27 @@ export function OverviewView({ currentFile, sessionId, onNavigate }: OverviewVie
                     <td className="small-text">{field?.description ?? info.capabilities}</td>
                     {field && <>
                       <td>{fieldStats(field)}</td>
+                      <td>
+                        {histogram.length > 0 && histogramMax > 0 ? (
+                          <div
+                            className="mini-histogram"
+                            aria-label={`${col.name} 数值分布直方图`}
+                          >
+                            {histogram.map((bin, binIndex) => (
+                              <span
+                                key={binIndex}
+                                className="mini-histogram-bar"
+                                style={{
+                                  height: `${Math.max(6, Math.round((bin.count / histogramMax) * 100))}%`,
+                                }}
+                                title={`${bin.lower} ~ ${bin.upper}：${bin.count} 行`}
+                              />
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="muted-cell">—</span>
+                        )}
+                      </td>
                       <td className={field.missing_count ? 'missing-count' : 'muted-cell'}>
                         {field.missing_count ? `${field.missing_count}（${(field.missing_rate * 100).toFixed(1)}%）` : '0'}
                       </td>

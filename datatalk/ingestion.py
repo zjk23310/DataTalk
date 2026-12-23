@@ -303,3 +303,28 @@ def parse_file(filename: str, content: bytes, *, sheet: str | None = None) -> Sa
     if suffix == ".xlsx":
         return parse_xlsx(filename, content, sheet=sheet)
     raise DataError("INVALID_ARGUMENT", "仅支持 .csv 或 .xlsx 文件。")
+
+
+def list_xlsx_sheets(filename: str, content: bytes) -> list[str]:
+    """Return visible sheet names without parsing rows or persisting the file."""
+    _validate_filename(filename, ".xlsx")
+    if len(content) > MAX_FILE_BYTES:
+        raise DataError("RESOURCE_EXCEEDED", TOO_LARGE, 413)
+    try:
+        workbook = load_workbook(
+            BytesIO(content), read_only=True, data_only=True, keep_links=False,
+        )
+    except MemoryError:
+        raise DataError("RESOURCE_EXCEEDED", "Excel 文件过大，无法解析。", 413) from None
+    except Exception as exc:
+        raise DataError(
+            "INVALID_ARGUMENT",
+            "无法读取 .xlsx 文件，请确认文件未损坏、未加密且为有效的 Excel 工作簿。",
+        ) from exc
+    try:
+        visible = [ws.title for ws in workbook.worksheets if ws.sheet_state == "visible"]
+        if not visible:
+            raise DataError("INVALID_ARGUMENT", "工作簿没有可见工作表。")
+        return visible
+    finally:
+        workbook.close()

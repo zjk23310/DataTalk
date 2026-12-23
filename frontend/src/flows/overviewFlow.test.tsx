@@ -52,6 +52,13 @@ it('profiles an upload before creating a session and uses its suggestions in bot
   const input = container.querySelector('input[type=file]')!;
   Object.defineProperty(input, 'files', { value: [new File(['exam_score\n80'], scores.filename)] });
   await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+  // CSV 选中后先进入待上传面板：提示不支持选择工作表，且工作表输入置灰禁用
+  expect(container.textContent).toContain('已选择 CSV 文件：scores.csv');
+  expect(container.textContent).toContain('不支持选择工作表');
+  const sheetInput = container.querySelector<HTMLInputElement>('.pending-sheet-panel input')!;
+  expect(sheetInput.disabled).toBe(true);
+  expect(sheetInput.placeholder).toContain('CSV 不支持选择工作表');
+  await click('上传 CSV 文件');
   await click('查看完整数据概览');
   expect(container.textContent).toContain(overview.summary);
   expect(container.textContent).toContain('考试成绩');
