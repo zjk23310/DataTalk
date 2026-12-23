@@ -79,7 +79,7 @@ const topData: QuerySuccessResponse = {
   source: 'sample_sales.csv',
   sql: 'SELECT month_sql',
   message: '',
-  summary: '按订单日期分组，统计订单金额合计，匹配 12 行。',
+  summary: '按订单日期（按月）分组，统计订单金额合计；筛选匹配 12 条记录，生成 2 行结果。',
   filters: [],
   analysis_action: 'drilldown',
   columns: ['订单日期', 'value'],
@@ -198,7 +198,9 @@ describe('ResultCard drilldown stack', () => {
     });
     expect(container.textContent).toContain('订单日期 = 2026-02');
     expect(container.querySelector<HTMLSelectElement>('.drilldown-dim-picker select')?.value).toBe('销售地区');
-    expect(container.textContent).toContain('按 商品类别 分组，统计 订单金额合计，匹配 3 行。');
+    expect(container.textContent).toContain(
+      '按 商品类别 分组，统计 订单金额合计；筛选匹配 3 条记录，生成 2 行结果。',
+    );
 
     // 第二层：点击分类“食品”，追加 eq 过滤并切换到下一个维度
     await act(async () => {
@@ -272,7 +274,9 @@ describe('ResultCard drilldown stack', () => {
     // 切换会话/数据表：resetKey 变化时必须清空下钻栈
     renderCard({ resetKey: 'sess-1:file-2' });
     expect(container.textContent).not.toContain('订单日期 = 2026-02');
-    expect(container.textContent).toContain('按订单日期分组，统计订单金额合计，匹配 12 行。');
+    expect(container.textContent).toContain(
+      '按订单日期（按月）分组，统计订单金额合计；筛选匹配 12 条记录，生成 2 行结果。',
+    );
   });
 
   it('sends is_null without value for null groups and keeps high-precision strings verbatim', async () => {

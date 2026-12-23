@@ -70,8 +70,16 @@ def test_overview_profile_and_structured_endpoint_do_not_duplicate_messages(clie
 def test_full_sales_chain_and_replay_after_restart(client):
     url, fid = start(client)
     month = ask(client, url, "按月统计已完成订单销售额")
-    assert dict(month["rows"]) == {"2026-01-01": 248, "2026-02-01": 540,
-                                   "2026-03-01": 504, "2026-04-01": 140}
+    assert month["rows"] == [
+        ["2026-01-01", 248],
+        ["2026-02-01", 540],
+        ["2026-03-01", 504],
+        ["2026-04-01", 140],
+    ]
+    assert month["summary"] == (
+        "按订单日期（按月）分组，统计订单金额合计；"
+        "筛选匹配 10 条记录，生成 4 行结果。"
+    )
     comparison = ask(client, url, "2月比1月增长了多少？")
     assert comparison["rows"] == [["2026-01", 248, "2026-02", 540, 292, pytest.approx(292 / 248)]]
     assert comparison["scope"]["file_id"] == fid

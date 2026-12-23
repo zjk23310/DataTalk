@@ -436,7 +436,7 @@ export function ResultCard({
             warnings: response.warnings,
           },
           label: labels.join('，'),
-          summary: `按 ${nextDimension} 分组，统计 ${metricLabel(scope)}，匹配 ${response.row_count} 行。`,
+          summary: `按 ${nextDimension} 分组，统计 ${metricLabel(scope)}；筛选匹配 ${response.row_count} 条记录，生成 ${response.rows.length} 行结果。`,
         },
       ]);
     },

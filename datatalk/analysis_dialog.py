@@ -376,7 +376,14 @@ def _present(result, action):
     else:
         metric = (scope["measure"] or "记录") + _LABELS[scope["operation"]]
         if action == "drilldown":
-            summary = f"按{'、'.join(scope['group_by'])}分组，统计{metric}，匹配 {result['row_count']} 行。"
+            group_names = [
+                f"{name}（按月）" if name == scope.get("month_field") else name
+                for name in scope["group_by"]
+            ]
+            summary = (
+                f"按{'、'.join(group_names)}分组，统计{metric}；"
+                f"筛选匹配 {result['row_count']} 条记录，生成 {len(result['rows'])} 行结果。"
+            )
         else:
             before, after = result["baseline"], result["current"]
             label = "同比" if scope["comparison"] == "yoy" else "环比"
