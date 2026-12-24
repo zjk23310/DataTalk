@@ -81,6 +81,7 @@ export function ChartPanel({ spec, kind, onSelectCategory, drillHint }: ChartPan
     }
 
     const chart = echarts.init(el);
+    const hasRotatedDates = shouldRotate && spec.categories.some((label) => /^\d{4}-\d{2}-\d{2}$/.test(label));
 
     const option: echarts.EChartsOption = {
       color: SERIES_PALETTE,
@@ -135,7 +136,7 @@ export function ChartPanel({ spec, kind, onSelectCategory, drillHint }: ChartPan
             data: spec.categories,
             name: spec.xAxisName,
             nameLocation: 'middle',
-            nameGap: shouldRotate ? (isNarrow ? 44 : 36) : 24,
+            nameGap: shouldRotate ? (isNarrow ? 44 : 36) + (hasRotatedDates ? 16 : 0) : 24,
             nameTextStyle: { color: '#64748b', fontSize: 12 },
             axisLine: { lineStyle: { color: '#cbd5e1' } },
             axisTick: { alignWithLabel: true },
