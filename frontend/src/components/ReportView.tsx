@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, FileText, Loader2, RefreshCw, Save, Trash2 } from 'lucide-react';
 import type { Report, ReportItemInput, ReportSummary } from '../api/reports';
 import { createReport, deleteReport, getReport, listReports } from '../api/reports';
@@ -33,7 +33,7 @@ function ReportItemPreview({
   chartIndex: number;
   onRemove?: () => void;
 }) {
-  const chartSpec = reportChartSpec(item);
+  const chartSpec = useMemo(() => reportChartSpec(item), [item]);
   return (
     <article className="report-item-card">
       <div className="report-item-head">
@@ -189,20 +189,11 @@ export function ReportView({ draftItems, onClearDraft, onRemoveDraftItem }: Repo
     }
     setExportingPdf(true);
     setError(null);
-    const actions = reportContentRef.current.querySelector<HTMLElement>('[data-report-actions]');
-    const previousDisplay = actions?.style.display;
-    if (actions) {
-      actions.style.display = 'none';
-    }
     try {
-      await new Promise((resolve) => setTimeout(resolve, 80));
       await downloadReportPdf(selectedReport, reportContentRef.current);
     } catch {
       setError('导出 PDF 失败，请重试。');
     } finally {
-      if (actions) {
-        actions.style.display = previousDisplay ?? '';
-      }
       setExportingPdf(false);
     }
   };

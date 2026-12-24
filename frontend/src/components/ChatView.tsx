@@ -13,6 +13,7 @@ import type { ReportItemInput } from '../api/reports';
 import { fetchExcelSheets } from '../api/client';
 import type { ChatItem, FileInfo, QuestionMode, SqlDrawerPayload } from '../types';
 import { getAgentExampleQuestions } from '../utils/agent';
+import { useMediaQuery } from '../utils/useMediaQuery';
 import { ClarificationCard } from './ClarificationCard';
 import { DeepAnalysisPanel } from './DeepAnalysisPanel';
 import { ErrorCard } from './ErrorCard';
@@ -121,6 +122,7 @@ export function ChatView({
   ensureSessionId,
 }: ChatViewProps) {
   const [input, setInput] = useState('');
+  const mobileInput = useMediaQuery('(max-width: 768px), (pointer: coarse)');
   const [attachSheet, setAttachSheet] = useState('');
   const [pendingAttachFiles, setPendingAttachFiles] = useState<File[] | null>(null);
   const [attachSheets, setAttachSheets] = useState<string[] | null>(null);
@@ -647,17 +649,20 @@ export function ChatView({
           <textarea
             ref={textareaRef}
             className="composer-input"
+            aria-label="输入数据分析问题"
             rows={2}
             value={input}
             disabled={busy || hasPendingClarification || Boolean(fileUnavailable)}
             placeholder={
               hasPendingClarification
                 ? '等待确认上方口径选项…'
-                : `试着问“${examples[0]}”（Enter 发送，Shift+Enter 换行）`
+                : mobileInput
+                  ? '输入你想了解的问题…'
+                  : `试着问“${examples[0]}”（Enter 发送，Shift+Enter 换行）`
             }
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
+              if (!e.nativeEvent.isComposing && e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 handleSubmit();
               }

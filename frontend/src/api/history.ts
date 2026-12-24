@@ -49,7 +49,8 @@ export const getOverview = (sessionId: string | null, fileId: string) => request
 export const getHistory = (id: string) => request<HistorySession>(`/api/sessions/${encodeURIComponent(id)}`);
 export const createHistory = (fileId: string) => request<HistorySession>('/api/sessions', 'POST', { file_id: fileId });
 export const attachHistoryFile = (id: string, fileId: string) => request<HistorySession>(`/api/sessions/${encodeURIComponent(id)}/files`, 'POST', { file_id: fileId });
-export const deleteHistory = (id: string) => request<{ status: string }>(`/api/sessions/${encodeURIComponent(id)}`, 'DELETE');
+export const deleteHistory = (id: string) =>
+  request<{ status: string; files_deleted?: string[] }>(`/api/sessions/${encodeURIComponent(id)}`, 'DELETE');
 export async function askHistory(
   id: string,
   body: { question?: string; clarification_id?: string; choice?: string; file_id?: string; file_ids?: string[] },

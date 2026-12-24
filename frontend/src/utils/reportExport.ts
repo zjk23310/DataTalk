@@ -97,11 +97,32 @@ figcaption { color: #64748b; font-size: 12px; margin-top: 4px; }
 export async function downloadReportPdf(report: Report, element: HTMLElement): Promise<void> {
   const html2canvas = (await import('html2canvas')).default;
   const { jsPDF } = await import('jspdf');
+  const scale = 2;
+  const blocks: { top: number; bottom: number }[] = [];
   const canvas = await html2canvas(element, {
-    scale: 2,
+    scale,
     backgroundColor: '#ffffff',
     useCORS: true,
     logging: false,
+    onclone(doc, clone) {
+      // 只在导出副本中按纸张宽度排版，避免截取手机上横向滚动表格的可见区域。
+      clone.querySelector('[data-report-actions]')?.remove();
+      clone.classList.add('report-pdf');
+      // 桌面端的图表已按原宽度绘制，避免缩窄副本裁掉画布。
+      clone.style.width = `${Math.max(760, element.offsetWidth)}px`;
+      doc.body.appendChild(clone);
+      const tables = Array.from(clone.querySelectorAll<HTMLElement>('.report-table-scroll'));
+      const overflow = Math.max(0, ...tables.map((table) => table.scrollWidth - table.clientWidth));
+      if (overflow > 0) clone.style.width = `${clone.offsetWidth + overflow}px`;
+      const origin = clone.getBoundingClientRect().top;
+      clone.querySelectorAll('.report-item-card, .report-item-chart, tr, p, h3').forEach((node) => {
+        const rect = node.getBoundingClientRect();
+        blocks.push({
+          top: Math.floor((rect.top - origin) * scale),
+          bottom: Math.ceil((rect.bottom - origin) * scale),
+        });
+      });
+    },
   });
   if (canvas.width === 0 || canvas.height === 0) {
     throw new Error('报告页面为空，无法生成 PDF。');
@@ -115,8 +136,13 @@ export async function downloadReportPdf(report: Report, element: HTMLElement): P
   const ratio = contentWidth / canvas.width;
   const sourceSliceHeight = Math.max(1, Math.floor(usableHeight / ratio));
 
-  for (let offset = 0; offset < canvas.height; offset += sourceSliceHeight) {
-    const sliceHeight = Math.min(sourceSliceHeight, canvas.height - offset);
+  for (let offset = 0; offset < canvas.height;) {
+    const limit = Math.min(offset + sourceSliceHeight, canvas.height);
+    // 先保留完整的分析卡片；超出一页时再按图表、表格行和段落分页。
+    const split = blocks.find(({ top, bottom }) =>
+      top > offset && top < limit && bottom > limit && bottom - top <= sourceSliceHeight,
+    );
+    const sliceHeight = (split?.top ?? limit) - offset;
     const slice = document.createElement('canvas');
     slice.width = canvas.width;
     slice.height = sliceHeight;
@@ -138,6 +164,7 @@ export async function downloadReportPdf(report: Report, element: HTMLElement): P
       contentWidth,
       sliceHeight * ratio,
     );
+    offset += sliceHeight;
   }
   pdf.save(`${safeFileName(report.title)}.pdf`);
 }
