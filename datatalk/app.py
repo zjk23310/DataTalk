@@ -21,6 +21,7 @@ from .history import get_store
 from .ingestion import MAX_FILE_BYTES, TOO_LARGE, list_xlsx_sheets
 from .overview import suggested_questions
 from .question_api import router as question_router
+from .report_api import router as report_router
 from .session_api import router as session_router
 
 app = FastAPI(title="DataTalk")
@@ -39,6 +40,7 @@ app.include_router(question_router)
 app.include_router(agent_router)
 app.include_router(session_router)
 app.include_router(analysis_router)
+app.include_router(report_router)
 MAX_REQUEST_BYTES = MAX_FILE_BYTES + 64 * 1024
 
 

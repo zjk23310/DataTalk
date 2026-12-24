@@ -112,6 +112,19 @@ def test_drill_multiple_levels_retains_scope_and_switches_month(client):
     assert ask(client, url, "环比呢？")["change"] == -230
 
 
+def test_composition_question_returns_category_pie(client):
+    url, _ = start(client)
+    result = ask(client, url, "2026年2月已完成订单各商品类别的销售额构成")
+    assert result["analysis_action"] == "drilldown"
+    assert result["chart_type"] == "pie"
+    assert result["rows"] == [["食品", 320], ["家居", 120], ["文具", 100]]
+    assert sum(row[1] for row in result["rows"]) == 540
+    assert {f["field"]: f["value"] for f in result["scope"]["filters"]} == {
+        "订单状态": "已完成",
+        "订单日期": "2026-02",
+    }
+
+
 def test_month_clarification_is_persistent_bound_and_one_use(client):
     url, _ = start(client, YEARS)
     previous = ask(client, url, "按月统计金额合计")
