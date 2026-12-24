@@ -21,7 +21,7 @@
 
 ```text
 uploads/
-├── history.sqlite3             # SQLite：文件元数据、会话、问题和结果
+├── history.sqlite3             # SQLite：文件元数据、会话、问题、结果和报告
 └── files/
     ├── <file_id>.csv           # 原始 CSV，服务端持久目录
     └── <file_id>.xlsx          # 原始 Excel 工作簿，服务端持久目录
@@ -35,6 +35,7 @@ uploads/
 - `sessions`：`session_id`、`title`、`file_id`（第一份/主文件兼容字段）、`current_context_message_id`（当前有效分析上下文，可为空）、`created_at`、`updated_at`。
 - `session_files`：`session_id`、`file_id`、`position`（0=主文件，1 起为其他数据表，按顺序排列）、`created_at`；主键保证每个会话每个位置最多一份文件，`UNIQUE(session_id, file_id)` 防止重复关联。旧数据库启动时会自动把 `sessions.file_id` 补写为 `position=0` 的关联，并迁移原先只允许 0/1 的位置约束。
 - `messages`：`message_id`、`session_id`、`question`、`status`、待确认状态（`clarification_id`、`clarification_rule`、`clarification_question`、`clarification_options_json`、`clarification_expires_at`、`clarification_file_id`、`pending_plan_json`、`answers_json`）、`file_id`、`context_json`（成功后保存的紧凑分析上下文）、`question_context_json`（该轮使用/引用的上下文与关系）、`result_json`、`error_code`、`error_message`、时间戳。
+- `reports`：`report_id`、`title`、`item_count`、`items_json`、`created_at`、`updated_at`；保存用户从成功结果卡加入报告的分析结果快照，重新打开和导出时不依赖会话后续变化。
 
 `messages.status` 取值为 `pending`、`clarification_required`、`success`、`error`。`pending` 表示问题已保存但分析尚未结束；服务启动时，残留的 `pending` 会被标记为“上次分析任务未完成，请重新提问”。`clarification_required` 保存了服务端计划、累计选择和一次性澄清令牌，因此服务重启后仍然有效（令牌过期时间仍为 15 分钟）。
 
@@ -133,6 +134,7 @@ curl.exe -X POST http://127.0.0.1:8000/api/sessions/<session_id>/questions `
 
 - `tests/test_history_store.py`：SQLite/原始文件跨 reopen 持久化、待确认消息恢复、文件缺失/哈希变化、共享文件删除策略、旧数据库 `session_files` 迁移、多文件关联/移除、20 个数据表上限与主文件保护、跨会话共享文件的删除。
 - `tests/test_session_api.py`：上传持久化、会话列表/详情、问题结果持久化、连续澄清在服务重启后继续、重启后新提问、文件缺失提示、内容变化检测、删除会话、拒绝客户端计划字段、多文件关联与查看、重启后多文件恢复、非主文件缺失提示与移除恢复、重复/缺失文件拒绝、主文件不可移除、多文件会话删除清理、多表比较口径确认、各文件分别统计和计划器未调用、指定数据表提问、普通单表提问与主文件内部比较仍成功。
+- `tests/test_report_api.py`：报告创建、列表、读取、删除、重启持久化和空内容校验。
 - `tests/test_session_boundary.py`：旧双文件问题边界函数，以及新增的按文件名/序号/`file_id` 解析分析目标和多表比较意图的规则。
 - `tests/test_conversation_context.py`、`tests/test_session_context.py`：上下文快照、继承/修改/重置、历史引用与歧义、结果值引用、长会话、会话隔离与重启恢复、多文件切换、澄清不覆盖、文件变化/删除、Agent 转入月度分析、同名文件与筛选值来源。详见 [A 模块上下文](A-conversation-context.md#10-测试方法与实际结果)。
 
