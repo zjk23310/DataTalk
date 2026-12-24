@@ -18,7 +18,9 @@ eval/
 ├── make_quota_fixtures.py    生成大文件配额评测 fixture
 ├── excel_cases.md            Excel 工作簿导入评测用例
 ├── interactive_analysis_cases.md 复杂查询、连续提问、下钻、图表与报告评测用例
-├── fixtures/                异常输入 fixture（空文件、无表头、重复列、缺列、GBK 编码）
+├── multi_table_cases.md      多表比较用例与独立标准答案
+├── agent_tool_cases.md       Agent 工具选择与参数澄清用例
+├── fixtures/                固定输入（异常输入；multi_table 下为多表比较固定输入）
 ├── run_eval.py              评测脚本，支持自检与真实调用
 ├── results/                 每次运行的结果，随仓库提交
 └── README.md                本文件
@@ -82,7 +84,15 @@ M2 新增套件与原 31 题分开统计，不合并通过率，也不修改原 
 
 ## 交互式分析、图表与报告评测
 
-`eval/interactive_analysis_cases.md` 覆盖复杂查询与歧义澄清、连续提问与上下文继承、数据概览/环比同比/下钻/变化贡献、图表推荐与图表点击、分析报告导出和响应时间。测试数据使用仓库已有合成数据；当前 C 尚未完成的图表点击、饼图、直方图、报告导出和手机适配，在对应实现合入前不得记为通过。响应时间用例先记录本地基线，再确认统一门槛。
+`eval/interactive_analysis_cases.md` 覆盖复杂查询与歧义澄清、连续提问与上下文继承、数据概览/环比同比/下钻/变化贡献、图表推荐与图表点击、分析报告导出和响应时间。测试数据使用仓库已有合成数据；DA、CTX、VIZ 和报告用例的验收状态以 `docs/D-M2-result.md` 为准。响应时间用例先记录本地基线，再确认统一门槛。
+
+## 多表比较评测
+
+`eval/multi_table_cases.md` 定义三份销售表的记录数比较、订单金额比较、Excel 与 CSV 混合比较、字段不一致和同名异单位场景。`eval/fixtures/multi_table/duration_seconds.csv` 提供与 `data/time_stats_duration.csv` 同字段、不同单位的固定输入。标准答案按文件独立计算，不依赖自动 JOIN、字段匹配或单位换算。
+
+## Agent 工具评测
+
+`eval/agent_tool_cases.md` 覆盖工具选择、聚合与明细查询、时长计算、去重计数、时长单位澄清、开始/结束时间参数澄清，以及非法计划校验。真实模型执行和测试替身注入的非法计划校验分开记录；不能用旧 SQL 接口或本地深度分析结果代替 Agent 工具选择结果。
 
 ## 通过标准（M2 冻结时的门槛）
 
