@@ -25,27 +25,27 @@ DataTalk/
 ├── README.md
 ├── .gitignore
 ├── CONTRIBUTING.md
-├── datatalk/                  # 中文问题转 SQL 模块
-├── frontend/                  # 电脑网页前端，React + TypeScript + Vite + ECharts
-├── tests/                     # 模型接口和样例数据测试
+├── datatalk/                      # 中文问题转 SQL 模块
+├── frontend/                      # 电脑网页前端，React + TypeScript + Vite + ECharts
+├── tests/                         # 模型接口和样例数据测试
 ├── data/
-│   ├── sample_sales.csv       # 人工构造的模拟数据
-│   ├── sales_rich.csv         # 24 个月常规销售数据
-│   ├── sales_edge_cases.csv   # 边界情况数据
-│   ├── sales_volume_5000.csv  # 5000 行数据
+│   ├── sample_sales.csv          # 人工构造的模拟数据
+│   ├── sales_rich.csv            # 24 个月常规销售数据
+│   ├── sales_edge_cases.csv      # 边界情况数据
+│   ├── sales_volume_5000.csv     # 5000 行数据
 │   ├── time_stats_duration.csv   # 合成的已有时长数据
 │   ├── time_stats_interval.csv   # 合成的开始/结束时间数据
-│   └── README.md              # 数据说明和参考值
+│   └── README.md                 # 数据说明和参考值
 └── docs/
-    ├── scope.md               # 实现边界与技术路径
-    ├── team.md                # 团队分工
-    ├── api-draft.md           # 联调接口草案
-    ├── history-sessions.md    # 历史会话与 SQLite/原始文件持久化
+    ├── scope.md                   # 实现边界与技术路径
+    ├── team.md                    # 团队分工
+    ├── api-draft.md               # 联调接口草案
+    ├── history-sessions.md        # 历史会话与 SQLite/原始文件持久化
     ├── A-conversation-context.md  # 会话级上下文记忆与连续追问
-    ├── evaluation.md          # 测试与实验计划
-    ├── plan.md                # 里程碑和任务计划
+    ├── evaluation.md              # 测试与实验计划
+    ├── plan.md                    # 里程碑和任务计划
     ├── 需求变更汇总与实施建议.md
-    └── ...                    # 各模块验证记录
+    └── ...                        # 各模块验证记录
 ```
 
 ## 开始协作

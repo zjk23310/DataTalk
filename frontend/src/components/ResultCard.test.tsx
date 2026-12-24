@@ -75,4 +75,61 @@ describe('ResultCard chart semantics', () => {
     act(() => horizontal!.click());
     expect(container.querySelector('[data-testid="chart-kind"]')?.textContent).toBe('horizontalBar');
   });
+
+  it('shows a pie chart tab for composition results', () => {
+    const composition: QuerySuccessResponse = {
+      ...data,
+      columns: ['商品类别', 'value'],
+      rows: [
+        ['食品', 320],
+        ['家居', 120],
+        ['文具', 100],
+      ],
+      chart_type: 'pie',
+      chart: null,
+    };
+    act(() => {
+      root.render(
+        <ResultCard originalQuestion="各商品类别销售额构成" data={composition} confirmedSteps={[]} onOpenSql={() => {}} />,
+      );
+    });
+    const tabs = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    expect(tabs.map((tab) => tab.textContent?.trim())).toEqual([
+      '饼图',
+      '柱状图',
+      '横向柱状图',
+      '数据表',
+    ]);
+    expect(container.querySelector('[data-testid="chart-kind"]')?.textContent).toBe('pie');
+  });
+
+  it('adds the current result and chart to the report draft', async () => {
+    const onAddToReport = vi.fn();
+    act(() => {
+      root.render(
+        <ResultCard
+          originalQuestion="比较"
+          data={data}
+          confirmedSteps={[]}
+          onOpenSql={() => {}}
+          onAddToReport={onAddToReport}
+        />,
+      );
+    });
+    const add = Array.from(container.querySelectorAll<HTMLButtonElement>('button'))
+      .find((button) => button.textContent?.includes('加入报告'));
+    expect(add).toBeDefined();
+    await act(async () => add!.click());
+    expect(onAddToReport).toHaveBeenCalledWith(expect.objectContaining({
+      question: '比较',
+      source: 'first.xlsx、second.xlsx',
+      chart_type: 'difference',
+      rows: data.rows,
+    }));
+    const added = Array.from(container.querySelectorAll<HTMLButtonElement>('button'))
+      .find((button) => button.textContent?.includes('已加入报告'));
+    expect(added).toBeDefined();
+    await act(async () => added!.click());
+    expect(onAddToReport).toHaveBeenCalledTimes(2);
+  });
 });

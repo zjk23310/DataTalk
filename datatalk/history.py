@@ -20,6 +20,8 @@ CLARIFICATION_TTL_SECONDS = 15 * 60
 MAX_SESSION_FILES = 20
 MAX_SESSION_MB = 100
 MAX_SESSION_BYTES = MAX_SESSION_MB * 1024 * 1024
+MAX_REPORT_ITEMS = 20
+MAX_REPORT_BYTES = 10 * 1024 * 1024
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 _SCHEMA = """
@@ -85,6 +87,17 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_session_files_file ON session_files(file_id);
+
+CREATE TABLE IF NOT EXISTS reports (
+    report_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    item_count INTEGER NOT NULL,
+    items_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reports_updated ON reports(updated_at DESC);
 """
 
 
@@ -620,6 +633,109 @@ class HistoryStore:
                 "last_question": row["last_question"],
             })
         return sessions
+
+    def create_report(self, title: str, items: list[dict]) -> dict:
+        report_title = (title or "").strip()
+        if not report_title:
+            raise DataError("INVALID_ARGUMENT", "报告标题不能为空。", 400)
+        if len(report_title) > 200:
+            raise DataError("INVALID_ARGUMENT", "报告标题不能超过 200 个字符。", 400)
+        if not isinstance(items, list) or not items:
+            raise DataError("INVALID_ARGUMENT", "报告至少需要一个分析结果。", 400)
+        if len(items) > MAX_REPORT_ITEMS:
+            raise DataError(
+                "RESOURCE_EXCEEDED", f"报告最多包含 {MAX_REPORT_ITEMS} 个分析结果。", 413,
+            )
+        try:
+            items_json = json.dumps(items, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise DataError("INVALID_ARGUMENT", "报告内容无法保存，请检查结果数据。", 400) from exc
+        if len(items_json.encode("utf-8")) > MAX_REPORT_BYTES:
+            raise DataError("RESOURCE_EXCEEDED", "报告内容超过大小限制，请减少结果数量或缩小结果范围。", 413)
+        report_id = uuid4().hex
+        now = _iso(_now())
+        try:
+            with self._connect() as connection:
+                connection.execute(
+                    "INSERT INTO reports (report_id, title, item_count, items_json, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (report_id, report_title, len(items), items_json, now, now),
+                )
+        except sqlite3.Error as exc:
+            raise DataError(
+                "DEPENDENCY_UNAVAILABLE", "保存报告失败，请检查服务器存储目录。", 503,
+            ) from exc
+        report = self.get_report(report_id)
+        if report is None:
+            raise DataError("DEPENDENCY_UNAVAILABLE", "保存报告失败，请稍后重试。", 503)
+        return report
+
+    def list_reports(self) -> list[dict]:
+        try:
+            with self._connect() as connection:
+                rows = connection.execute(
+                    "SELECT report_id, title, item_count, created_at, updated_at "
+                    "FROM reports ORDER BY updated_at DESC, rowid DESC"
+                ).fetchall()
+        except sqlite3.Error as exc:
+            raise DataError(
+                "DEPENDENCY_UNAVAILABLE", "读取报告失败，请检查服务器存储目录。", 503,
+            ) from exc
+        return [
+            {
+                "report_id": row["report_id"],
+                "title": row["title"],
+                "item_count": row["item_count"],
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+            }
+            for row in rows
+        ]
+
+    def get_report(self, report_id: str) -> dict | None:
+        try:
+            with self._connect() as connection:
+                row = connection.execute(
+                    "SELECT report_id, title, item_count, items_json, created_at, updated_at "
+                    "FROM reports WHERE report_id = ?",
+                    (report_id,),
+                ).fetchone()
+        except sqlite3.Error as exc:
+            raise DataError(
+                "DEPENDENCY_UNAVAILABLE", "读取报告失败，请检查服务器存储目录。", 503,
+            ) from exc
+        if row is None:
+            return None
+        try:
+            items = json.loads(row["items_json"])
+        except json.JSONDecodeError as exc:
+            raise DataError("DEPENDENCY_UNAVAILABLE", "报告数据损坏，无法读取。", 500) from exc
+        if not isinstance(items, list):
+            raise DataError("DEPENDENCY_UNAVAILABLE", "报告数据损坏，无法读取。", 500)
+        return {
+            "report_id": row["report_id"],
+            "title": row["title"],
+            "item_count": row["item_count"],
+            "items": items,
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def delete_report(self, report_id: str) -> dict | None:
+        try:
+            with self._connect() as connection:
+                row = connection.execute(
+                    "SELECT report_id, title FROM reports WHERE report_id = ?",
+                    (report_id,),
+                ).fetchone()
+                if row is None:
+                    return None
+                connection.execute("DELETE FROM reports WHERE report_id = ?", (report_id,))
+        except sqlite3.Error as exc:
+            raise DataError(
+                "DEPENDENCY_UNAVAILABLE", "删除报告失败，请检查服务器存储目录。", 503,
+            ) from exc
+        return {"report_id": row["report_id"], "title": row["title"], "deleted": True}
 
     def _public_file(self, record: dict, status: dict) -> dict:
         position = int(record.get("position", 0))

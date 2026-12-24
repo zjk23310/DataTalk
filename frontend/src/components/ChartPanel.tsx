@@ -15,6 +15,7 @@ const KIND_LABELS: Record<ChartKind, string> = {
   bar: '柱状图',
   horizontalBar: '横向柱状图',
   line: '折线图',
+  pie: '饼图',
   difference: '差值图',
 };
 
@@ -49,11 +50,14 @@ export function ChartPanel({ spec, kind, onSelectCategory, drillHint }: ChartPan
   const onSelectCategoryRef = useRef(onSelectCategory);
   const isNarrow = useNarrowViewport();
   const drillable = Boolean(onSelectCategory);
+  const isPie = kind === 'pie';
   const isHorizontal = kind === 'horizontalBar' || kind === 'difference';
   const displaySeries = kind === 'difference'
     ? (spec.difference ? [spec.difference] : [])
     : spec.series;
-  const chartHeight = isHorizontal
+  const chartHeight = isPie
+    ? isNarrow ? 300 : 330
+    : isHorizontal
     ? Math.min(
         760,
         Math.max(
@@ -83,7 +87,43 @@ export function ChartPanel({ spec, kind, onSelectCategory, drillHint }: ChartPan
     const chart = echarts.init(el);
     const hasRotatedDates = shouldRotate && spec.categories.some((label) => /^\d{4}-\d{2}-\d{2}$/.test(label));
 
-    const option: echarts.EChartsOption = {
+    const option: echarts.EChartsOption = isPie ? {
+      color: SERIES_PALETTE,
+      animationDuration: isNarrow ? 200 : 320,
+      tooltip: {
+        trigger: 'item',
+        confine: true,
+        formatter: '{b}: {c}（{d}%）',
+        backgroundColor: '#0f172a',
+        borderColor: '#1e293b',
+        textStyle: {
+          color: '#f8fafc',
+          fontSize: isNarrow ? 12 : 13,
+        },
+      },
+      legend: {
+        bottom: 0,
+        left: 'center',
+        textStyle: { color: '#475569', fontSize: 12 },
+      },
+      series: displaySeries.slice(0, 1).map((s) => ({
+        name: s.name,
+        type: 'pie',
+        radius: isNarrow ? ['30%', '55%'] : ['34%', '60%'],
+        center: ['50%', '44%'],
+        avoidLabelOverlap: true,
+        label: {
+          show: true,
+          formatter: '{b}\n{c}',
+          color: '#334155',
+          fontSize: isNarrow ? 11 : 12,
+        },
+        data: spec.categories.flatMap((category, index) => {
+          const value = s.values[index];
+          return value === null ? [] : [{ name: category, value }];
+        }),
+      })),
+    } : {
       color: SERIES_PALETTE,
       animationDuration: isNarrow ? 200 : 320,
       tooltip: {

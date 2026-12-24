@@ -159,7 +159,7 @@ export interface ContributionResponse extends ComparisonResponse {
   rows: CellValue[][];
 }
 
-export type ChartKind = 'bar' | 'horizontalBar' | 'line' | 'difference';
+export type ChartKind = 'bar' | 'horizontalBar' | 'line' | 'pie' | 'difference';
 
 export interface ChartSeriesData {
   name: string;
@@ -277,7 +277,7 @@ export type ChatItem =
       timestamp: string;
     };
 
-export type ActiveTab = 'upload' | 'overview' | 'chat' | 'history';
+export type ActiveTab = 'upload' | 'overview' | 'chat' | 'history' | 'report';
 
 export interface SqlDrawerPayload {
   question: string;

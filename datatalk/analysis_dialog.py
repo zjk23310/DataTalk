@@ -19,6 +19,7 @@ _MONTHLY = re.compile(r"按(?:自然)?月份?|每(?:个)?月|逐月|月度|各�
 _PERIOD = re.compile(r"同比|环比|上个?月|去年同期|去年同月|变化率|增长率|变化量|增长了多少|下降了多少")
 _MONTH = re.compile(r"(?<!\d)(?:(\d{4})\s*(?:年|[-/])\s*(\d{1,2})(?!\d)\s*(?:月份?)?|(\d{1,2})\s*月份?)")
 _DRILL = re.compile(r"下钻|钻取|细分|进一步(?:查看|看|按|分析)|展开到")
+_COMPOSITION = re.compile(r"构成|占比|组成|份额|饼图")
 _ALIASES = {
     "销售额": ("订单金额", "销售金额", "金额"), "销售总额": ("订单金额", "销售金额", "销售额", "金额"),
     "金额": ("订单金额", "销售金额"), "地区": ("销售地区", "区域"),
@@ -40,7 +41,7 @@ def action_for(text: str, parent: dict | None) -> str | None:
         return "contribution"
     if _PERIOD.search(text) or (len(_MONTH.findall(text)) == 2 and "比" in text):
         return "comparison"
-    if _DRILL.search(text) or _MONTHLY.search(text):
+    if _DRILL.search(text) or _MONTHLY.search(text) or _COMPOSITION.search(text):
         return "drilldown"
     previous = (parent or {}).get("analysis_action")
     if previous and previous != "overview":
@@ -109,7 +110,7 @@ _CONNECTORS = re.compile(
 def _check_terms(text, mentions):
     for word, _ in mentions:
         text = text.replace(word, "")
-    for pattern in (_MONTH, _MONTHLY, _PERIOD, _DRILL):
+    for pattern in (_MONTH, _MONTHLY, _PERIOD, _DRILL, _COMPOSITION):
         text = pattern.sub("", text)
     for word in ("贡献率", "平均值", *_OPS):
         text = text.replace(word, "")
@@ -360,7 +361,7 @@ def _prepare(analysis: Analysis, action, text, file_id, parent, answers):
     return DrilldownInput(**scope, group_by=groups, month_field=date if monthly else None)
 
 
-def _present(result, action):
+def _present(result, action, question=""):
     """Keep B's exact numbers and SQL alongside the existing chat table contract."""
     scope = result["scope"]
     result["analysis_action"] = action
@@ -402,6 +403,12 @@ def _present(result, action):
     result["message"] = " ".join(filter(None, [result.get("message"), *result["warnings"]]))
     if action != "drilldown":
         result["chart_type"] = "table"
+    elif (
+        _COMPOSITION.search(question)
+        and not result["scope"].get("month_field")
+        and len(result["scope"].get("group_by") or []) == 1
+    ):
+        result["chart_type"] = "pie"
 
 
 def answer_analysis(session_id, file_id, question, action, wrapper, answers, *, replay=False):
@@ -423,7 +430,7 @@ def answer_analysis(session_id, file_id, question, action, wrapper, answers, *, 
         result = run_analysis(session_id, file_id, prepare)
     except ValidationError:
         _reject("分析范围无效，请检查月份、筛选条件及分组字段（最多三个）。")
-    _present(result, action)
+    _present(result, action, question)
     return result
 
 
