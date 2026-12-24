@@ -133,13 +133,18 @@ export function App() {
       setHistoryError(result.error.message);
       return;
     }
-    if (id === agentSessionId) {
+    // “开始新对话”后可能仍在使用刚被删除的会话文件。
+    if (id === agentSessionId || (currentFile && result.data.files_deleted?.includes(currentFile.file_id))) {
       setAgentSessionId(null);
       setChatItems([]);
       setSqlDrawer(null);
       setRestored(false);
-      setSessionFiles(currentFile ? [asHistoryFile(currentFile)] : []);
-      setSelectedFileId(currentFile?.file_id ?? null);
+      setCurrentFile(null);
+      setSessionFiles([]);
+      setSelectedFileId(null);
+      setFileUnavailable(null);
+      setAttachError(null);
+      setUploadError(null);
     }
     setHistoryError(null);
     void refreshHistory();
@@ -634,6 +639,7 @@ export function App() {
           </div>
           <div className="tab-panel tab-panel-chat" hidden={activeTab !== 'chat'}>
             <ChatView
+              key={currentFile?.file_id}
               currentFile={currentFile}
               items={chatItems}
               busy={busy}

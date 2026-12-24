@@ -165,9 +165,14 @@ function chatText(): string {
 }
 
 async function openSession() {
+  let deleted = false;
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/sessions' && (!init?.method || init.method === 'GET')) {
-      return jsonResponse({ sessions: [sessionSummary] });
+      return jsonResponse({ sessions: deleted ? [] : [sessionSummary] });
+    }
+    if (url === '/api/sessions/sess-1' && init?.method === 'DELETE') {
+      deleted = true;
+      return jsonResponse({ status: 'success', files_deleted: ['file-a', 'file-b'] });
     }
     if (url === '/api/sessions/sess-1' && (!init?.method || init.method === 'GET')) {
       return jsonResponse(sessionDetail);
@@ -213,6 +218,44 @@ async function openSession() {
 }
 
 describe('per-file chat timeline isolation (frontend only)', () => {
+  it('clears deleted files without sending a new overview request for them', async () => {
+    const fetchMock = await openSession();
+    await act(async () => setSelectValue(topSelect(), 'file-b'));
+    const click = async (selector: string, label: string) => {
+      const button = Array.from(container.querySelectorAll<HTMLButtonElement>(selector))
+        .find((el) => el.textContent?.trim() === label);
+      expect(button).toBeDefined();
+      await act(async () => button!.click());
+    };
+    await click('.mobile-tab', '历史会话');
+    await click('.history-actions button', '删除');
+    await click('.history-actions button', '确认删除');
+    expect(fetchMock.mock.calls.some(([url, init]) =>
+      url === '/api/sessions/sess-1' && init?.method === 'DELETE',
+    )).toBe(true);
+    expect(fetchMock.mock.calls.some(([url]) => url === '/api/files/overview')).toBe(false);
+    expect(container.querySelector('.chat-layout')).toBeNull();
+    expect(container.textContent).not.toContain('sales-a.csv');
+    expect(container.textContent).not.toContain('sales-b.xlsx');
+  });
+
+  it('hides keyboard shortcuts on phones but keeps them on desktop', async () => {
+    let mobile = true;
+    let resize = () => {};
+    vi.stubGlobal('matchMedia', () => ({
+      get matches() { return mobile; },
+      addEventListener: (_event: string, handler: () => void) => { resize = handler; },
+      removeEventListener: vi.fn(),
+    }));
+    await openSession();
+    const field = container.querySelector<HTMLTextAreaElement>('.composer-input')!;
+    expect(field.placeholder).not.toContain('Enter');
+    expect(field.placeholder).toContain('问题');
+    mobile = false;
+    act(() => resize());
+    expect(field.placeholder).toContain('Shift+Enter');
+  });
+
   it('shows only the selected table timeline and keeps pending clarifications per table', async () => {
     await openSession();
 

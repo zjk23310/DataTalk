@@ -3284,6 +3284,13 @@ button.breadcrumb-chip:disabled {
   margin: 0 0 4px;
 }
 
+.report-section-head > div,
+.report-list-row > div,
+.report-item-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .report-title-field {
   display: flex;
   flex-direction: column;
@@ -3422,6 +3429,27 @@ button.breadcrumb-chip:disabled {
   color: #64748b;
 }
 
+/* html2canvas 的导出副本不受页面滚动位置或手机视口宽度限制。 */
+.report-pdf {
+  position: absolute;
+  inset: 0 auto auto 0;
+  padding: 20px;
+  overflow-wrap: anywhere;
+}
+
+.report-pdf .report-table-scroll {
+  overflow: visible;
+}
+
+.report-pdf .report-table :is(th, td) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.report-pdf .chart-canvas > div {
+  margin-inline: auto !important;
+}
+
 @media (max-width: 768px) {
   .report-list-row {
     flex-direction: column;
@@ -3437,12 +3465,15 @@ button.breadcrumb-chip:disabled {
     flex-direction: column;
   }
 
-  .report-view-actions {
-    width: 100%;
+  .report-view-card > .report-section-head {
+    flex-direction: column;
+    align-items: stretch;
+    margin-bottom: 14px;
   }
 
   .report-view-actions .btn {
-    flex: 1 1 auto;
-    min-height: 42px;
+    flex: 1 1 120px;
+    min-height: 44px;
+    padding-inline: 8px;
   }
 }

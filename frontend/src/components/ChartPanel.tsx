@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import * as echarts from 'echarts';
 import type { ChartKind, ChartSpec } from '../utils/chartUtils';
+import { useMediaQuery } from '../utils/useMediaQuery';
 
 interface ChartPanelProps {
   spec: ChartSpec;
@@ -23,32 +24,10 @@ function shortLabel(value: string, maxLength = 18): string {
   return value.length > maxLength ? `${value.slice(0, maxLength - 1)}…` : value;
 }
 
-function useNarrowViewport(): boolean {
-  const [narrow, setNarrow] = useState(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-      return false;
-    }
-    return window.matchMedia('(max-width: 640px)').matches;
-  });
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-      return;
-    }
-    const query = window.matchMedia('(max-width: 640px)');
-    const update = () => setNarrow(query.matches);
-    update();
-    query.addEventListener?.('change', update);
-    return () => query.removeEventListener?.('change', update);
-  }, []);
-
-  return narrow;
-}
-
 export function ChartPanel({ spec, kind, onSelectCategory, drillHint }: ChartPanelProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const onSelectCategoryRef = useRef(onSelectCategory);
-  const isNarrow = useNarrowViewport();
+  const isNarrow = useMediaQuery('(max-width: 640px)');
   const drillable = Boolean(onSelectCategory);
   const isPie = kind === 'pie';
   const isHorizontal = kind === 'horizontalBar' || kind === 'difference';
@@ -109,11 +88,13 @@ export function ChartPanel({ spec, kind, onSelectCategory, drillHint }: ChartPan
       series: displaySeries.slice(0, 1).map((s) => ({
         name: s.name,
         type: 'pie',
-        radius: isNarrow ? ['30%', '55%'] : ['34%', '60%'],
+        radius: isNarrow ? ['27%', '50%'] : ['34%', '60%'],
         center: ['50%', '44%'],
         avoidLabelOverlap: true,
+        ...(isNarrow ? { labelLine: { length: 7, length2: 5 } } : {}),
         label: {
           show: true,
+          ...(isNarrow ? { alignTo: 'edge' as const, edgeDistance: 4, distanceToLabelLine: 3 } : {}),
           formatter: '{b}\n{c}',
           color: '#334155',
           fontSize: isNarrow ? 11 : 12,
