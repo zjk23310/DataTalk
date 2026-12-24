@@ -25,6 +25,53 @@ describe('chartUtils', () => {
     expect(spec?.series[0].values).toEqual([650, 532, 250]);
   });
 
+  it('recommends a pie for composition queries with valid shares', () => {
+    const spec = inferChartSpec(
+      ['商品类别', 'value'],
+      [
+        ['食品', 320],
+        ['家居', 120],
+        ['文具', 100],
+      ],
+      'pie',
+      true,
+    );
+    expect(spec?.recommended).toBe('pie');
+    expect(spec?.available).toEqual(['pie', 'bar', 'horizontalBar']);
+    expect(spec?.series[0].values).toEqual([320, 120, 100]);
+  });
+
+  it('recommends a pie for general two-column composition results', () => {
+    const spec = inferChartSpec(
+      ['商品类别', 'value'],
+      [
+        ['食品', 320],
+        ['家居', 120],
+        ['文具', 100],
+      ],
+      'pie',
+    );
+    expect(spec?.recommended).toBe('pie');
+    expect(spec?.available).toEqual(['pie', 'bar', 'horizontalBar']);
+  });
+
+  it('does not recommend a pie for negative or missing values', () => {
+    const negative = inferChartSpec(
+      ['商品类别', 'value'],
+      [['食品', 320], ['家居', -1]],
+      'pie',
+      true,
+    );
+    expect(negative?.recommended).not.toBe('pie');
+    const missing = inferChartSpec(
+      ['商品类别', 'value'],
+      [['食品', 320], ['家居', null]],
+      'pie',
+      true,
+    );
+    expect(missing?.recommended).not.toBe('pie');
+  });
+
   it('recommends line chart for ISO date or DuckDB DATE_TRUNC timestamps', () => {
     const spec = inferChartSpec(
       ['月份', '销售额'],

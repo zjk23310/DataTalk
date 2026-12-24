@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Database,
+  FileText,
   FileSpreadsheet,
   History as HistoryIcon,
   MessageSquare,
@@ -10,10 +11,12 @@ import {
 } from 'lucide-react';
 import { postQuestion, uploadCsvFile } from './api/client';
 import { askHistory, attachHistoryFile, createHistory, deleteHistory, getHistory, listHistory, type HistoryFile, type HistorySummary } from './api/history';
+import type { ReportItemInput } from './api/reports';
 import { historyToChat } from './utils/history';
 import { HistoryView } from './components/HistoryView';
 import { ChatView } from './components/ChatView';
 import { OverviewView } from './components/OverviewView';
+import { ReportView } from './components/ReportView';
 import { SqlDrawer } from './components/SqlDrawer';
 import { UploadView } from './components/UploadView';
 import type {
@@ -67,7 +70,12 @@ export function App() {
   const [sessionFiles, setSessionFiles] = useState<HistoryFile[]>([]);
   const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
+  const [reportDraft, setReportDraft] = useState<ReportItemInput[]>([]);
   const activeFile = sessionFiles.find(file => file.file_id === selectedFileId) ?? currentFile;
+
+  const handleAddToReport = useCallback((item: ReportItemInput) => {
+    setReportDraft((prev) => (prev.length >= 20 ? prev : [...prev, item]));
+  }, []);
 
   const refreshHistory = useCallback(async () => {
     setHistoryLoading(true);
@@ -567,6 +575,19 @@ export function App() {
               <li>
                 <button
                   type="button"
+                  className={activeTab === 'report' ? 'nav-item nav-item-active' : 'nav-item'}
+                  title={sidebarCollapsed ? '分析报告' : undefined}
+                  disabled={busy || uploading || historyLoading}
+                  onClick={() => setActiveTab('report')}
+                >
+                  <FileText size={17} />
+                  <span className="nav-label">分析报告</span>
+                  {reportDraft.length > 0 && <span className="nav-count">{reportDraft.length}</span>}
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
                   className={activeTab === 'history' ? 'nav-item nav-item-active' : 'nav-item'}
                   title={sidebarCollapsed ? '历史会话' : undefined}
                   disabled={busy || uploading || historyLoading}
@@ -642,8 +663,16 @@ export function App() {
                 setFileUnavailable(null);
               }}
               onOpenSql={setSqlDrawer}
+              onAddToReport={handleAddToReport}
               onNavigate={(tab) => { if (!busy) setActiveTab(tab); }}
               ensureSessionId={ensureAgentSession}
+            />
+          </div>
+          <div className="tab-panel" hidden={activeTab !== 'report'}>
+            <ReportView
+              draftItems={reportDraft}
+              onClearDraft={() => setReportDraft([])}
+              onRemoveDraftItem={(index) => setReportDraft((prev) => prev.filter((_, i) => i !== index))}
             />
           </div>
         </main>
@@ -676,6 +705,15 @@ export function App() {
         >
           <MessageSquare size={19} />
           <span>对话分析</span>
+        </button>
+        <button
+          type="button"
+          className={activeTab === 'report' ? 'mobile-tab mobile-tab-active' : 'mobile-tab'}
+          disabled={busy || historyLoading || uploading}
+          onClick={() => setActiveTab('report')}
+        >
+          <FileText size={19} />
+          <span>报告</span>
         </button>
         <button
           type="button"

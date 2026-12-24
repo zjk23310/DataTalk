@@ -124,12 +124,19 @@ export function inferChartSpec(
         .join(' · '),
     );
     const singleTime = dimensionMeta.length === 1 && dimensionMeta[0].isTime;
-    const baseAvailable: ChartKind[] = singleTime ? ['line', 'bar'] : ['bar', 'horizontalBar'];
-    const baseRecommended: ChartKind = singleTime
-      ? 'line'
-      : categories.length > 8 || categories.some((label) => label.length > 20)
-        ? 'horizontalBar'
-        : 'bar';
+    const values = rows.map((row) => toNumericValue(row[valueIdx]));
+    const canPie = hintChartType === 'pie' && !singleTime && categories.length <= 12
+      && values.every((value) => value !== null && value >= 0);
+    const baseAvailable: ChartKind[] = canPie
+      ? ['pie', 'bar', 'horizontalBar']
+      : singleTime ? ['line', 'bar'] : ['bar', 'horizontalBar'];
+    const baseRecommended: ChartKind = canPie
+      ? 'pie'
+      : singleTime
+        ? 'line'
+        : categories.length > 8 || categories.some((label) => label.length > 20)
+          ? 'horizontalBar'
+          : 'bar';
     const recommended = hintChartType && baseAvailable.includes(hintChartType)
       ? hintChartType
       : baseRecommended;
@@ -142,7 +149,7 @@ export function inferChartSpec(
       series: [
         {
           name: columns[valueIdx],
-          values: rows.map((row) => toNumericValue(row[valueIdx])),
+          values,
         },
       ],
     };
@@ -173,12 +180,19 @@ export function inferChartSpec(
     values: rows.map((row) => toNumericValue(row[idx])),
   }));
 
-  const baseAvailable: ChartKind[] = isTime ? ['line', 'bar'] : ['bar', 'horizontalBar'];
-  const baseRecommended: ChartKind = isTime
-    ? 'line'
-    : categories.length > 8 || categories.some((label) => label.length > 20)
-      ? 'horizontalBar'
-      : 'bar';
+  const canPie = hintChartType === 'pie' && !isTime && series.length === 1
+    && categories.length <= 12
+    && series[0].values.every((value) => value !== null && value >= 0);
+  const baseAvailable: ChartKind[] = canPie
+    ? ['pie', 'bar', 'horizontalBar']
+    : isTime ? ['line', 'bar'] : ['bar', 'horizontalBar'];
+  const baseRecommended: ChartKind = canPie
+    ? 'pie'
+    : isTime
+      ? 'line'
+      : categories.length > 8 || categories.some((label) => label.length > 20)
+        ? 'horizontalBar'
+        : 'bar';
   const recommended = hintChartType && baseAvailable.includes(hintChartType)
     ? hintChartType
     : baseRecommended;

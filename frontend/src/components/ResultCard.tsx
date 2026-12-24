@@ -8,12 +8,14 @@ import {
   ChevronRight,
   Code2,
   Download,
+  FileText,
   FileSpreadsheet,
   Filter,
   Inbox,
   Layers,
   LineChart,
   Loader2,
+  PieChart,
   RotateCcw,
   ShieldCheck,
   Table2,
@@ -29,6 +31,7 @@ import type {
   SqlDrawerPayload,
 } from '../types';
 import { postSessionDrilldown, type DrilldownRequest } from '../api/analysis';
+import type { ReportItemInput } from '../api/reports';
 import { answerSummary, extractPlanFilters, formatAgentPlanSteps } from '../utils/agent';
 import {
   buildCsvContent,
@@ -58,6 +61,8 @@ interface ResultCardProps {
   fileColumns?: ColumnInfo[] | null;
   /** 切换会话或数据表时变化，用于清空下钻栈。 */
   resetKey?: string;
+  /** 将当前结果和图表加入报告草稿。 */
+  onAddToReport?: (item: ReportItemInput) => void;
 }
 
 type ViewTab = 'table' | ChartKind;
@@ -82,6 +87,7 @@ const CHART_LABELS: Record<ChartKind, string> = {
   bar: '柱状图',
   horizontalBar: '横向柱状图',
   line: '折线图',
+  pie: '饼图',
   difference: '差值图',
 };
 
@@ -110,6 +116,9 @@ const NAME_HINT_RE = /名称|名字|姓名/;
 function ChartTabIcon({ kind }: { kind: ChartKind }) {
   if (kind === 'line') {
     return <LineChart size={14} />;
+  }
+  if (kind === 'pie') {
+    return <PieChart size={14} />;
   }
   if (kind === 'difference') {
     return <ArrowUpDown size={14} />;
@@ -208,6 +217,7 @@ export function ResultCard({
   sessionId,
   fileColumns,
   resetKey,
+  onAddToReport,
 }: ResultCardProps) {
   const [layers, setLayers] = useState<DrillLayer[]>(() => [buildTopLayer(data)]);
   const [drillLoading, setDrillLoading] = useState(false);
@@ -217,6 +227,7 @@ export function ResultCard({
   const [activeView, setActiveView] = useState<ViewTab>('table');
   const [sortCol, setSortCol] = useState<number | null>(null);
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [reportedLayers, setReportedLayers] = useState<Set<DrillLayer>>(() => new Set());
 
   // 切换会话或数据表时清空本地的下钻栈与错误状态。
   useEffect(() => {
@@ -225,6 +236,7 @@ export function ResultCard({
     setDrillLoading(false);
     setDrillError(null);
     setPendingDimension('');
+    setReportedLayers(new Set());
   }, [resetKey, data]);
 
   const currentLayer = layers[layers.length - 1] ?? buildTopLayer(data);
@@ -569,6 +581,25 @@ export function ResultCard({
       generationAttempts: activeData.generation_attempts,
     });
   };
+  const addToReport = () => {
+    if (!onAddToReport) {
+      return;
+    }
+    onAddToReport({
+      question: originalQuestion,
+      source: activeData.source,
+      sheet: activeData.sheet ?? null,
+      summary: activeData.summary ?? '',
+      filters,
+      columns: activeData.columns,
+      rows: activeData.rows,
+      chart_type: chartSpec?.recommended ?? activeData.chart_type ?? null,
+      chart: activeData.chart ?? null,
+      warnings: activeData.warnings ?? [],
+      sql: activeData.sql,
+    });
+    setReportedLayers((prev) => new Set(prev).add(currentLayer));
+  };
 
   const clarificationEntries = Object.entries(mergedClarifications);
   const isEmpty = activeData.rows.length === 0;
@@ -622,6 +653,16 @@ export function ResultCard({
             </div>
           )}
 
+          {onAddToReport && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={addToReport}
+              title="将当前结果和图表加入报告草稿"
+            >
+              <FileText size={14} /> {reportedLayers.has(currentLayer) ? '已加入报告' : '加入报告'}
+            </button>
+          )}
           {!isEmpty && (
             <button
               type="button"

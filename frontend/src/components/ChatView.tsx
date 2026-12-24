@@ -9,6 +9,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type { HistoryFile } from '../api/history';
+import type { ReportItemInput } from '../api/reports';
 import { fetchExcelSheets } from '../api/client';
 import type { ChatItem, FileInfo, QuestionMode, SqlDrawerPayload } from '../types';
 import { getAgentExampleQuestions } from '../utils/agent';
@@ -42,6 +43,7 @@ interface ChatViewProps {
   onCancelClarification: (itemId: string) => void;
   onClearChat: () => void;
   onOpenSql: (payload: SqlDrawerPayload) => void;
+  onAddToReport?: (item: ReportItemInput) => void;
   onNavigate: (tab: 'upload' | 'overview') => void;
   ensureSessionId: (fileId: string) => Promise<string | null>;
 }
@@ -114,6 +116,7 @@ export function ChatView({
   onCancelClarification,
   onClearChat,
   onOpenSql,
+  onAddToReport,
   onNavigate,
   ensureSessionId,
 }: ChatViewProps) {
@@ -595,6 +598,7 @@ export function ChatView({
                     data={item.data}
                     confirmedSteps={item.confirmedSteps}
                     onOpenSql={onOpenSql}
+                    onAddToReport={onAddToReport}
                     sessionId={sessionId}
                     fileColumns={resultFile?.available ? resultFile.columns : null}
                     resetKey={`${sessionId ?? ''}:${selectedFileId}`}
