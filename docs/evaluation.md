@@ -34,7 +34,7 @@
 
 月度预测已从当前产品移除，Q28、前端范围外示例和 `question_screen.py` 中与月度预测有关的题目继续按超出范围处理；旧运行结果保留。
 
-文件大小、单次上传硬上限和会话配额的逐项操作与预期结果见 `eval/file_quota_cases.md`；`eval/make_quota_fixtures.py` 用于生成大文件测试数据，生成结果不提交仓库。Excel 工作表、公式、加密和工作簿配额等用例见 `eval/excel_cases.md`；复杂查询、连续提问、下钻、图表和报告的评测用例见 `eval/interactive_analysis_cases.md`。
+文件大小、单次上传硬上限和会话配额的逐项操作与预期结果见 `eval/file_quota_cases.md`；`eval/make_quota_fixtures.py` 用于生成大文件测试数据，生成结果不提交仓库。Excel 工作表、公式、加密和工作簿配额等用例见 `eval/excel_cases.md`；复杂查询、连续提问、下钻、图表和报告的评测用例见 `eval/interactive_analysis_cases.md`；多表比较标准答案见 `eval/multi_table_cases.md`；Agent 工具选择与参数澄清用例见 `eval/agent_tool_cases.md`。
 
 ## M3 部署验证
 
