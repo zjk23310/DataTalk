@@ -36,7 +36,7 @@ interface ChatViewProps {
   onAttachFile: (files: File[], sheet?: string) => Promise<boolean>;
   onModeChange: (mode: QuestionMode) => void;
   onSendQuestion: (question: string) => void;
-  onRerun: (messageId: string, steps: AgentPlanStep[]) => void;
+  onRerun: (messageId: string, steps: AgentPlanStep[]) => Promise<string | undefined>;
   onConfirmClarification: (
     itemId: string,
     clarificationId: string,

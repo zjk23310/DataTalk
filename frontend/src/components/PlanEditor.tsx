@@ -5,7 +5,7 @@ interface Props {
   plan: AgentPlan;
   columns: ColumnInfo[];
   disabled: boolean;
-  onRun: (steps: AgentPlanStep[]) => void;
+  onRun: (steps: AgentPlanStep[]) => Promise<string | undefined>;
 }
 
 const operations = { sum: '求和', avg: '平均值', min: '最小值', max: '最大值', count: '非空计数', distinct_count: '非空去重数' };
@@ -27,12 +27,14 @@ export function PlanEditor(props: Props) {
   return <div className="plan-editor">
     <button type="button" className="btn btn-outline-blue btn-sm" aria-expanded={open}
       disabled={props.disabled} onClick={() => setOpen(!open)}>{open ? '收起调整' : '调整分析条件'}</button>
-    {open && <EditForm {...props} onRun={steps => { setOpen(false); props.onRun(steps); }} />}
+    {open && <EditForm {...props} onClose={() => setOpen(false)} />}
   </div>;
 }
 
-function EditForm({ plan, columns, disabled, onRun }: Props) {
+function EditForm({ plan, columns, disabled, onRun, onClose }: Props & { onClose: () => void }) {
   const [steps, setSteps] = useState(plan.steps);
+  const [error, setError] = useState('');
+  const [running, setRunning] = useState(false);
   const find = (tool: string) => steps.find(s => s.tool === tool)?.arguments;
   const duration = find('calculate_duration');
   const derive = find('derive');
@@ -114,8 +116,16 @@ function EditForm({ plan, columns, disabled, onRun }: Props) {
           onChange={e => update({ count: Number(e.target.value) })} /></label>{drop}</>;
     }
   };
-  return <form onSubmit={e => { e.preventDefault(); onRun(steps); }}>
-    <fieldset disabled={disabled}>
+  return <form onSubmit={async e => {
+    e.preventDefault();
+    setRunning(true);
+    setError('');
+    const message = await onRun(steps);
+    setRunning(false);
+    if (message) setError(message);
+    else onClose();
+  }}>
+    <fieldset disabled={disabled || running}>
       <legend>调整后将生成一条新结果，保留原分析</legend>
       {steps.map((step, i) => <div key={i} className="plan-fields">{render(step, i)}</div>)}
       <div className="plan-actions">
@@ -126,9 +136,10 @@ function EditForm({ plan, columns, disabled, onRun }: Props) {
         {sortable.length > 0 && !find('limit') && <button type="button" className="btn btn-secondary btn-sm"
           disabled={full} onClick={() => add('limit', { count: 10 })}>限制行数</button>}
         {full && <span className="small-text">已达到 5 步上限</span>}
-        <button type="button" className="btn btn-subtle btn-sm" onClick={() => setSteps(plan.steps)}>恢复原条件</button>
-        <button className="btn btn-primary btn-sm" type="submit">重新计算</button>
+        <button type="button" className="btn btn-subtle btn-sm" onClick={() => { setSteps(plan.steps); setError(''); }}>恢复原条件</button>
+        <button className="btn btn-primary btn-sm" type="submit">{running ? '正在计算…' : '重新计算'}</button>
       </div>
+      {error && <p role="alert">{error}</p>}
     </fieldset>
   </form>;
 }

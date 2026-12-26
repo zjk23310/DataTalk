@@ -1348,6 +1348,7 @@ code,
 }
 
 .plan-editor { margin-top: 8px; }
+.plan-editor [role="alert"] { color: var(--red-700); font-size: 14px; }
 .plan-editor fieldset {
   margin: 12px 0 0;
   padding: 12px;
