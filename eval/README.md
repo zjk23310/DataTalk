@@ -122,10 +122,14 @@ python eval/run_eval.py --base-url http://127.0.0.1:8000
 # 4) 简易测试：只跑前 5 题
 python eval/run_eval.py --base-url http://127.0.0.1:8000 --limit 5
 
-# 5) 澄清集
+# 5) 只复测失败题；确认通过后再跑全量
+python eval/run_eval.py --base-url http://127.0.0.1:8000 --ids Q03,Q09,Q11
+python eval/run_eval.py --base-url http://127.0.0.1:8000 --suite clarify --ids C04,C05,C07,C10
+
+# 6) 澄清集
 python eval/run_eval.py --suite clarify --base-url http://127.0.0.1:8000
 
-# 6) 新销售数据与时间统计套件
+# 7) 新销售数据与时间统计套件
 python eval/run_eval.py --suite sales-rich --base-url http://127.0.0.1:8000
 python eval/run_eval.py --suite time-interval --base-url http://127.0.0.1:8000
 ```

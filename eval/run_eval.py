@@ -8,9 +8,10 @@
     python eval/run_eval.py --check                       # 只校验测试集
     python eval/run_eval.py --mock                        # 流水线自检
     python eval/run_eval.py --suite clarify --mock        # 澄清集自检
-    python eval/run_eval.py --base-url http://127.0.0.1:8000
-    python eval/run_eval.py --base-url http://127.0.0.1:8000 --suite clarify
-    python eval/run_eval.py --suite sales-rich --base-url http://127.0.0.1:8000
+python eval/run_eval.py --base-url http://127.0.0.1:8000
+python eval/run_eval.py --base-url http://127.0.0.1:8000 --suite clarify
+python eval/run_eval.py --base-url http://127.0.0.1:8000 --ids Q03,Q09,Q11
+python eval/run_eval.py --suite sales-rich --base-url http://127.0.0.1:8000
     python eval/run_eval.py --suite time-interval --base-url http://127.0.0.1:8000
 
 判定口径见 eval/README.md；改判定规则必须同步改 README 并走 PR review。
@@ -410,6 +411,7 @@ def main():
                     help="数据文件路径；默认由 --suite 决定")
     ap.add_argument("--file", default=None, help="测试集路径，默认取 eval/ 下对应文件")
     ap.add_argument("--limit", type=int, default=0, help="只跑前 N 题，用于简易测试")
+    ap.add_argument("--ids", default="", help="逗号分隔的题目 ID，只跑指定题，用于先复测失败项")
     ap.add_argument("--timeout", type=int, default=60)
     ap.add_argument("--check", action="store_true")
     args = ap.parse_args()
@@ -447,6 +449,14 @@ def main():
     if mode == "http" and not args.base_url:
         args.base_url = "http://127.0.0.1:8000"
     items = load_csv(suite_file)
+    if args.ids.strip():
+        wanted = {part.strip().upper() for part in args.ids.split(",") if part.strip()}
+        known = {it["id"].upper() for it in items}
+        unknown = sorted(wanted - known)
+        if unknown:
+            print("未知题目 ID：" + ", ".join(unknown))
+            return 2
+        items = [it for it in items if it["id"].upper() in wanted]
     if args.limit:
         items = items[:args.limit]
 
