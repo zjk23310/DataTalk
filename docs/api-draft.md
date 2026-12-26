@@ -88,6 +88,8 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 
 `POST /api/questions`，首次提交 `{"file_id":"...","question":"已完成订单的销售总额是多少？"}`。需要澄清时返回 `clarification_id`、问题 `question` 和选项字典 `options`，再次提交 `{"file_id":"...","clarification_id":"...","choice":"amount"}`；`choice` 为选项键。如果还有后续澄清，会返回新的标识。标识绑定文件、原问题和累计选项，一次使用有效，15 分钟后过期。状态仅保存在当前进程；文件替换或服务重启后需要重新提问。无效选择不会消耗标识；选择有效后即消耗，生成或执行失败时需重新提问。
 
+当前实现的澄清标识包括 `metric`（销量指数量还是金额）、`order_status`（订单范围）、`ranking_granularity`（按商品还是商品类别）、`ranking_metric`（排名指标）、`average_order_value`（客单价分母）和 `contribution_metric`（贡献占比指标）。明确写出“仅已完成”“含取消”等状态范围时不再触发订单范围澄清。澄清问题、选项和顺序由服务端返回，客户端只回传选项键。
+
 响应统一使用 `status` 区分：
 
 - `clarification_required`：包含待确认问题、可选项及澄清标识。
@@ -95,6 +97,8 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 - `error`：包含稳定错误代码及可读提示；不能将错误展示为查询成功。
 
 成功返回 B 的查询结果并附带 `clarifications` 和生成次数 `generation_attempts`。对确认过的销量指标和订单范围，使用保守规则检查 SQL 是否有明显不一致；未通过时使用固定反馈重新生成一次，仍无法确认则以 HTTP 200 返回 `NOT_ANALYZABLE`，不执行查询。该检查并不能证明结果正确，复杂但有效的查询也可能被拒绝。B 的安全检查仍是必经入口。无效状态、策略拒绝和服务不可用等错误使用非 2xx HTTP 状态及错误 JSON；评测客户端读取非 2xx 的响应体并记录其中的 `code`。模型请求和 DuckDB 分别有各自超时，暂未设置整条链路总超时。SQL 执行失败后的自动修复尚未实现；图表已实现。
+
+服务端对 `销售地区`、`商品类别` 的字面量做有限别名归一：只有当 SQL 中的值（如“华东地区”“食品类别”）不在当前数据中，而去掉“地区”或“类别”后缀后的值存在时才替换；数据同时存在两个值时保留原值。该规则不改变字段、指标或筛选范围。
 
 明确写操作请求、预测/因果推断及部分可由表结构判断的缺失字段、字段类型问题，在澄清前处理；这只是有限规则，不代表所有问题都能提前分类。模型可以返回空 SQL、拒答 `code` 和说明；只接受下表中业务拒答码及 `POLICY_DENIED`，未知拒答码统一按 `NOT_ANALYZABLE` 处理。业务拒答返回 HTTP 200，`POLICY_DENIED` 返回 403；模型超时返回 408 `TIMEOUT`，连接、配置或上游服务故障返回 503 `DEPENDENCY_UNAVAILABLE`。错误响应没有查询结果行，模型未拒答时生成的 SQL 仍须经过 B 的安全校验。
 

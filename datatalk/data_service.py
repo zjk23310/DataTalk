@@ -7,6 +7,8 @@ from threading import Lock
 from uuid import uuid4
 
 import duckdb
+import sqlglot
+from sqlglot import exp
 
 from .database import open_database, query
 from .errors import DataError
@@ -88,6 +90,59 @@ def execute_query(file_id: str, sql: str) -> dict:
     with _lock:
         data = _get_file(file_id)
         return query(data.db, sql, data.filename)
+
+
+def normalize_filter_literals(file_id: str, sql: str) -> str:
+    """Normalize category aliases only when the literal is absent from the data.
+
+    A question such as “华东地区” can be written as “华东” in the data, while
+    another dataset may legitimately contain both values. Never rewrite unless
+    the exact literal is absent and the stripped value exists.
+    """
+    suffix_columns = {"销售地区": "地区", "商品类别": "类别"}
+    with _lock:
+        data = _get_file(file_id)
+        try:
+            tree = sqlglot.parse_one(sql, read="duckdb")
+        except Exception:
+            return sql
+        cache: dict[str, set[str]] = {}
+
+        def values(column: str) -> set[str]:
+            if column not in cache:
+                quoted = column.replace('"', '""')
+                cursor = data.db.execute(
+                    f'SELECT DISTINCT "{quoted}" FROM "sales" '
+                    f'WHERE "{quoted}" IS NOT NULL LIMIT 5000'
+                )
+                cache[column] = {str(row[0]) for row in cursor.fetchall()}
+            return cache[column]
+
+        changed = False
+
+        def normalize(column_node, literal_node) -> None:
+            nonlocal changed
+            if not isinstance(column_node, exp.Column) or not isinstance(literal_node, exp.Literal):
+                return
+            suffix = suffix_columns.get(column_node.name)
+            if not suffix or not literal_node.is_string:
+                return
+            value = literal_node.this
+            if not isinstance(value, str) or not value.endswith(suffix) or len(value) <= len(suffix):
+                return
+            stripped = value[:-len(suffix)]
+            existing = values(column_node.name)
+            if value not in existing and stripped in existing:
+                literal_node.set("this", stripped)
+                changed = True
+
+        for node in tree.find_all(exp.EQ):
+            normalize(node.this, node.expression)
+            normalize(node.expression, node.this)
+        for node in tree.find_all(exp.In):
+            for literal in node.expressions:
+                normalize(node.this, literal)
+        return tree.sql(dialect="duckdb") if changed else sql
 
 
 @contextmanager

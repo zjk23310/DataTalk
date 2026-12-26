@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from datatalk.app import app
+from datatalk.data_service import normalize_filter_literals
 from datatalk.question_api import _pending
 from datatalk.sql_generator import GenerationError, ModelRefusal, ModelTimeout
 
@@ -154,3 +155,35 @@ def test_precheck_uses_actual_schema(client):
     with patch("datatalk.clarification.generate_sql", return_value=response_sql(sql)):
         result = client.post("/api/questions", json={"file_id": uploaded["file_id"], "question": "各商品的利润率是多少？"})
     assert result.json()["status"] == "success"
+
+
+def test_region_and_category_alias_literals_are_normalized(client):
+    file_id = upload(client)
+    region_sql = '''SELECT SUM("订单金额") FROM sales
+        WHERE "销售地区" = '华东地区' AND "订单状态" = '已完成' '''
+    category_sql = '''SELECT COUNT(*) FROM sales
+        WHERE "商品类别" = '食品类别' AND "订单状态" = '已完成' '''
+    with patch("datatalk.clarification.generate_sql", return_value=response_sql(region_sql)):
+        region = client.post("/api/questions", json={
+            "file_id": file_id,
+            "question": "华东地区已完成订单的销售额是多少？",
+        })
+    assert region.status_code == 200
+    assert region.json()["rows"] == [[370]]
+    assert "'华东'" in region.json()["sql"]
+    with patch("datatalk.clarification.generate_sql", return_value=response_sql(category_sql)):
+        category = client.post("/api/questions", json={
+            "file_id": file_id,
+            "question": "食品类别下有多少笔已完成订单？",
+        })
+    assert category.status_code == 200
+    assert category.json()["rows"] == [[4]]
+    assert "'食品'" in category.json()["sql"]
+
+
+def test_alias_normalization_preserves_an_existing_literal(client):
+    path = Path(__file__).resolve().parents[1] / "data" / "sales_edge_cases.csv"
+    uploaded = client.post("/api/files", files={"file": (path.name, path.read_bytes(), "text/csv")}).json()
+    sql = '''SELECT COUNT(*) FROM sales WHERE "销售地区" = '华东地区' '''
+    normalized = normalize_filter_literals(uploaded["file_id"], sql)
+    assert "'华东地区'" in normalized
