@@ -9,6 +9,24 @@ import {
 } from './agent';
 
 describe('agent utilities', () => {
+  it('shows the formula and every named metric including zero, null and precise decimals', () => {
+    const base = { status: 'success' as const, source: 'items.csv', message: '', sql: '' };
+    const product = { status: 'ready', steps: [{
+      tool: 'sum_product', arguments: { left: 'Qty', right: 'Price', group_by: ['区域'] },
+    }] };
+    expect(formatAgentPlanSteps(product)).toEqual(['逐行相乘后求和（Qty × Price，按 区域 分组）']);
+    expect(answerSummary({ ...base, plan: product, columns: ['区域', 'Qty × Price 合计'],
+      rows: [['东', 0.00001]] }, null)).toContain('「Qty × Price 合计」为 0.00001');
+    const multi = { status: 'ready', steps: [{
+      tool: 'multi_aggregate', arguments: { metrics: [
+        { measure: '客户', operation: 'distinct_count' }, { measure: '金额', operation: 'sum' },
+      ] },
+    }] };
+    expect(formatAgentPlanSteps(multi)).toEqual(['多指标汇总（「客户」去重计数、「金额」求和）']);
+    expect(answerSummary({ ...base, plan: multi, columns: ['客户 非空去重数', '金额 合计'],
+      rows: [[0, null]] }, null)).toBe('「客户 非空去重数」0，「金额 合计」没有可用值。');
+  });
+
   it('formats agent plan tools with fields, operations, sorting and limit details', () => {
     expect(
       formatAgentPlanSteps({

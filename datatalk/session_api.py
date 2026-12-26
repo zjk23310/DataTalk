@@ -9,7 +9,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 
 from .agent_executor import execute_plan
-from .agent_planner import PlanValidationError, plan_analysis, validate_plan
+from .agent_planner import SUMMARY_TOOLS, PlanValidationError, plan_analysis, validate_plan
 from .analysis_api import check_result_size
 from .analysis_dialog import ChoiceRequired, action_for, analysis_context, answer_analysis
 from .config import load_config
@@ -277,6 +277,9 @@ def _ambiguous_same_name_file(question: str, files: list[dict]) -> bool:
 
 def _apply_explicit_changes(plan: dict, question: str, schema) -> dict:
     if not isinstance(plan, dict) or plan.get("status") != "ready":
+        return plan
+    if plan.get("confirmed", {}).keys() & SUMMARY_TOOLS:
+        # Never rewrite the scope after the user has approved the displayed plan.
         return plan
     changed = apply_explicit_plan_changes(plan, question)
     if changed is plan or changed == plan:

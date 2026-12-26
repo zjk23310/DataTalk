@@ -2,16 +2,17 @@
 
 ## 当前进度
 
-`datatalk.agent_planner.plan_analysis` 根据问题和 `TableSchema` 让模型提出最多五步有序计划，并校验工具、字段、类型、步骤顺序与参数；需要时返回澄清。规划器只输出计划、不读取 CSV；执行由 `datatalk.agent_executor.execute_plan` 实现，已支持单表明细 `select`，以及 `filter`、`calculate_duration`（时间差）、`aggregate`、`sort` 和 `limit`；`aggregate` 支持 `sum/avg/count/max/min/distinct_count`，详见 [执行器接口](agent-executor.md)。历史会话入口可向计划器传入一个服务端构建的紧凑 `context`，用于会话级连续追问；旧 `/api/agent/questions` 不传上下文。**两者已由 `datatalk.agent_api` 通过 `POST /api/agent/questions` 串联接入（见 [接口草案](api-draft.md)）；旧 `/api/questions` 保持不变，也未实现多表比较或预测。**
+`datatalk.agent_planner.plan_analysis` 根据问题和 `TableSchema` 让模型提出最多五步有序计划，并校验工具、字段、类型、步骤顺序与参数；需要时返回澄清。规划器只输出计划、不读取 CSV；执行由 `datatalk.agent_executor.execute_plan` 实现，已支持单表明细 `select`，以及 `filter`、`calculate_duration`（时间差）、`aggregate`、`sum_product`、`multi_aggregate`、`sort` 和 `limit`；`aggregate` 支持 `sum/avg/count/max/min/distinct_count`，详见 [执行器接口](agent-executor.md)。历史会话入口可向计划器传入一个服务端构建的紧凑 `context`，用于会话级连续追问；旧 `/api/agent/questions` 不传上下文。**两者已由 `datatalk.agent_api` 通过 `POST /api/agent/questions` 串联接入（见 [接口草案](api-draft.md)）；旧 `/api/questions` 保持不变，也未实现多表比较或预测。**
 
 仅发送用户问题、表名和字段名/类型；历史会话连续追问时额外发送一个选中上下文的紧凑摘要（上一轮问题、计划、筛选和已确认口径，以及可选的单个结果值 `result_reference`）。不发送 CSV 行、完整查询结果或全部历史消息；问题和字段名本身也可能敏感。模型结果是建议，即使计划通过校验也不能证明数据含义或最终结果正确。
 
 ## 通用工具及数据流
 
-同一套能力可用于销售、时间等表。单个计划必须且只能包含 `select` 或 `aggregate` 之一：
+同一套能力可用于销售、时间等表。每个计划从 `select`、`aggregate`、`sum_product` 和 `multi_aggregate` 中选择一种结果。
 
 - 明细：筛选 → 选择字段 → 可选排序 → 可选限制数量；不能使用 `calculate_duration` 或 `aggregate`。
 - 聚合：筛选 → 可选计算时长 → 聚合 → 可选排序 → 可选限制数量；不能使用 `select`。
+- 乘积合计或多指标汇总可带前置筛选。用户确认字段、运算及筛选范围后执行，不能再追加其他步骤。
 
 总步数不超过 5。
 
@@ -21,6 +22,8 @@
 | `select` | `fields`（1–20 个不重复真实列） | 明细查询的输出字段；输出字段空间只保留所选列 |
 | `calculate_duration` | `start`, `end` | 新增数值列 `duration_seconds` 和日期列 `duration_date`，起止列不同且不能与已有列冲突；需要时区、跨天、重叠和展示单位确认 |
 | `aggregate` | `measure`, `operation`（`sum/avg/count/max/min/distinct_count`）, `group_by`, `measure_kind`（`duration/other`） | 最多 3 个分组列和 `value` 列；`count` 统计该字段非空记录数，`distinct_count` 统计该字段非空且去重后的值数；`max/min` 只接受数值或日期字段 |
+| `sum_product` | `left`, `right`, `group_by` | 两个不同数值字段逐行相乘后求和，支持零个或一个分组列 |
+| `multi_aggregate` | `metrics` 为 2 到 3 个 `{measure, operation}` 对象 | 同一范围内独立聚合，按指标顺序返回一行。操作与 `aggregate` 一致，使用原始单位 |
 | `sort` | `field`, `direction`（`asc/desc`） | 按当前可用字段排序；空值排在最后，并列时按其余选择字段或分组字段升序稳定处理 |
 | `limit` | `count`（整数 1–100） | 限制返回行数，只能作为最后一步；仍返回前 N 行，不额外展开并列项 |
 
@@ -78,7 +81,7 @@
 
 **B：授权与执行。**提供已授权数据集及准确 schema；接收绑定用户、文件版本、问题与澄清状态的计划，在执行前独立重新验证白名单、参数、字段与权限；使用受控入口计算，限制时间、内存、结果大小并返回稳定错误。SQL 必须经过现有只读安全校验，不能直接拼接模型文本，也不能把客户端计划当作授权。
 
-调用形式已按最小版本落地为 `datatalk.agent_executor.execute_plan(file_id, plan, question=None)`，目前支持当前单个文件的 `filter`、`select`、`calculate_duration`、`aggregate`、`sort`、`limit`。执行器本身不处理 HTTP，由 `datatalk.agent_api` 通过 `POST /api/agent/questions` 对外提供最小流程（见 [接口草案](api-draft.md)），不含多表或预测，详见 [执行器接口](agent-executor.md)。`question` 可选，官方 HTTP/历史会话入口会传入原问题，用于核对“按天 Top N”与记录数是否可能混淆。成功返回 `status`、`columns`、`rows`、`source`、`sql` 和 `message`；失败时抛出带受控错误码和中文说明的 `DataError`。数值类型、单位、空值、排序、溢出和脱敏规则仍需在后续扩展前共同冻结。
+调用形式已按最小版本落地为 `datatalk.agent_executor.execute_plan(file_id, plan, question=None)`，目前支持当前单个文件的 `filter`、`select`、`calculate_duration`、`aggregate`、`sum_product`、`multi_aggregate`、`sort`、`limit`。执行器本身不处理 HTTP，由 `datatalk.agent_api` 通过 `POST /api/agent/questions` 对外提供最小流程（见 [接口草案](api-draft.md)），不含多表或预测，详见 [执行器接口](agent-executor.md)。`question` 可选，官方 HTTP/历史会话入口会传入原问题，用于核对“按天 Top N”与记录数是否可能混淆。成功返回 `status`、`columns`、`rows`、`source`、`sql` 和 `message`；失败时抛出带受控错误码和中文说明的 `DataError`。数值类型、单位、空值、排序、溢出和脱敏规则仍需在后续扩展前共同冻结。
 
 对起止时间，当前执行器已实现确认时区、跨天拆分、重叠合并、单位换算，以及带时区偏移文本、非法时间、空值和结束早于开始的识别、跳过与报告，具体规则见 [执行器接口](agent-executor.md)。`union` 按最终聚合分组维度合并重叠区间，不同分组之间不合并。已有时长列的记录粒度、重复和重叠仍需确认，不能直接称为不重复的总活跃时间。
 

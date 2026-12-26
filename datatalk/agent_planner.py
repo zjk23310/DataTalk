@@ -11,7 +11,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from .conversation_context import context_for_model
+from .conversation_context import apply_explicit_plan_changes, context_for_model
 from .sql_generator import GenerationError, ModelRefusal, ModelTimeout, TableSchema
 
 
@@ -24,6 +24,9 @@ MAX_SELECT_FIELDS = 20
 NUMERIC_TYPES = {"INTEGER", "DECIMAL", "NUMBER", "DOUBLE", "FLOAT", "BIGINT"}
 DATE_TYPES = {"DATE", "TIMESTAMP"}
 AGGREGATE_OPERATIONS = {"sum", "avg", "count", "max", "min", "distinct_count"}
+SUMMARY_TOOLS = {"sum_product", "multi_aggregate"}
+OPERATION_LABELS = {"sum": "合计", "avg": "平均值", "min": "最小值", "max": "最大值",
+                    "count": "非空计数", "distinct_count": "非空去重数"}
 _CN_COUNT = r"(?:\d+|[一二两三四五六七八九十百千万]+)"
 _TOP_N_QUESTION = re.compile(
     rf"前\s*{_CN_COUNT}(?!\s*(?:天|日|日期|个月|月|年|周|星期|小时|分钟|秒))(?:\s*(?:名|个|条|行|项))?"
@@ -53,12 +56,17 @@ calculate_duration: {"start":"列名","end":"列名"}，输出 duration_seconds�
 aggregate: {"measure":"列名","operation":"sum","group_by":["列名"],"measure_kind":"duration"}，operation 为 sum、avg、count、max、min、distinct_count，measure_kind 为 duration 或 other；最多 3 个分组列，输出分组列及 value 列；
 sort: {"field":"列名","direction":"desc"}，direction 为 asc 或 desc；
 limit: {"count":5}，最后一步，范围 1 至 100。
-必须且只能包含 select 或 aggregate 之一。两种互斥形态：
+sum_product: {"left":"数量列","right":"单价列","group_by":[]}，先逐行相乘再求和，两个不同数值列，可按一个字段分组；
+multi_aggregate: {"metrics":[{"measure":"列名","operation":"distinct_count"},{"measure":"另一列","operation":"sum"}]}，同一范围内分别计算 2 至 3 个指标，每项使用 aggregate 的操作，不分组，不换算单位；
+必须且只能包含 select、aggregate、sum_product 或 multi_aggregate 之一。互斥形态：
 明细：可选 filter → select → 可选 sort → 可选 limit；不得使用 calculate_duration 或 aggregate。
 聚合：可选 filter → 可选 calculate_duration → aggregate → 可选 sort → 可选 limit；不得使用 select。
+乘积合计或多指标：可选 filter → sum_product 或 multi_aggregate，之后不能再接步骤。口径由后端向用户确认。不同指标的条件不同、要求超过三个指标或缺少必要列时返回 unsupported，不能漏项。
+没有现成金额列但有数量和单价时，总销售额可提议 sum_product，所有订单包含负数，不擅自筛选。例：{"status":"ready","steps":[{"tool":"sum_product","arguments":{"left":"Quantity","right":"UnitPrice","group_by":[]}}]}
+同时问多少个不同国家、客户和商品时，按国家、客户编号、商品编码分别去重，明确问商品名称时用名称列。例：{"status":"ready","steps":[{"tool":"multi_aggregate","arguments":{"metrics":[{"measure":"Country","operation":"distinct_count"},{"measure":"CustomerID","operation":"distinct_count"},{"measure":"StockCode","operation":"distinct_count"}]}}]}
 sum/avg 只用于数值字段；max/min 用于数值或日期字段，文本字段不推断自然顺序；count 统计该字段非空记录数，distinct_count 统计该字段非空且去重后的值数；计数类不使用时长单位换算。已有时长列的 sum/avg/max/min 由后端确认单位。
 最高/最低/前 N 必须包含 sort 和 limit；最高用 max 或降序，最低用 min 或升序。执行器会在排序时把空值放在最后，并按其余选择字段或分组字段升序稳定处理并列值，只返回前 N 行。
-问“多少人/学生人数/多少名不同学生/多少种/去重计数”时，使用 aggregate 的 distinct_count，并选择能唯一标识个体或类别的字段；没有合适字段时返回 unsupported 说明缺少的信息，不能用 count 代替。
+问“多少人/学生人数/多少名不同学生/多少种/去重计数”时，单指标用 aggregate，多指标用 multi_aggregate，相应操作使用 distinct_count，并选择能唯一标识个体或类别的字段；没有合适字段时返回 unsupported 说明缺少的信息，不能用 count 代替。
 问“最高的 N 天/日期”时，若同一天可能有多条记录，优先 aggregate 按日期字段分组并取 max/min，每个日期一行；只有明确要“前 N 条记录”时才用 select。无法判断时返回 unsupported 说明口径。
 已有时长使用 aggregate；起止时间先 calculate_duration 再 aggregate duration_seconds，需要按日拆分时对 duration_date 分组。
 只引用当前步骤可用的真实字段及工具产生的字段。不要猜测数据值，单位与时间规则由后端确认。
@@ -123,6 +131,37 @@ def _request(question, schema, endpoint, model, api_key, timeout, context=None):
     return plan
 
 
+def _validate_metric(measure, operation, columns):
+    if (not isinstance(measure, str) or measure not in columns
+            or not isinstance(operation, str) or operation not in AGGREGATE_OPERATIONS):
+        raise PlanValidationError("聚合字段或操作无效。")
+    if operation in ("sum", "avg") and columns[measure] not in NUMERIC_TYPES:
+        raise PlanValidationError("求和或均值需要数值字段。")
+    if operation in ("max", "min") and columns[measure] not in NUMERIC_TYPES | DATE_TYPES:
+        raise PlanValidationError("最大值/最小值需要数值或日期字段；文本字段不推断自然顺序。")
+
+
+def _validate_summary(tool, args, columns):
+    if tool == "sum_product":
+        left, right, groups = args["left"], args["right"], args["group_by"]
+        if left == right or any(not isinstance(c, str) or columns.get(c) not in NUMERIC_TYPES
+                                for c in (left, right)):
+            raise PlanValidationError("逐行相乘需要两个不同的数值字段。")
+        if not isinstance(groups, list) or len(groups) > 1 or any(
+                not isinstance(c, str) or c not in columns for c in groups):
+            raise PlanValidationError("乘积合计最多按一个已有字段分组。")
+        return
+    metrics = args["metrics"]
+    if not isinstance(metrics, list) or not 2 <= len(metrics) <= 3:
+        raise PlanValidationError("一次需要指定 2 至 3 个指标。")
+    for metric in metrics:
+        if not isinstance(metric, dict) or set(metric) != {"measure", "operation"}:
+            raise PlanValidationError("每个指标只能指定字段和聚合操作。")
+        _validate_metric(metric["measure"], metric["operation"], columns)
+    if len({(m["measure"], m["operation"]) for m in metrics}) != len(metrics):
+        raise PlanValidationError("请勿重复指定相同指标。")
+
+
 def validate_plan(plan, schema):
     """Validate a bounded, sequential typed pipeline; never execute it."""
     if not isinstance(plan, dict) or not isinstance(plan.get("status"), str):
@@ -141,15 +180,22 @@ def validate_plan(plan, schema):
     stage = 0  # filter -> duration -> select/aggregate -> sort -> limit
     seen = set()
     expected = {"filter": {"field", "operator", "value"}, "calculate_duration": {"start", "end"},
+                "sum_product": {"left", "right", "group_by"}, "multi_aggregate": {"metrics"},
                 "select": {"fields"}, "aggregate": {"measure", "operation", "group_by", "measure_kind"},
                 "sort": {"field", "direction"}, "limit": {"count"}}
     order = {"filter": 0, "calculate_duration": 1, "select": 2, "aggregate": 2, "sort": 3, "limit": 4}
-    for step in steps:
+    for index, step in enumerate(steps):
         if not isinstance(step, dict) or set(step) != {"tool", "arguments"}:
             raise PlanValidationError("计划步骤格式错误。")
         tool, args = step["tool"], step["arguments"]
         if not isinstance(tool, str) or tool not in expected or not isinstance(args, dict) or set(args) != expected[tool]:
             raise PlanValidationError("模型提出了不支持的工具或参数。")
+        if tool in SUMMARY_TOOLS:
+            if seen - {"filter"} or index != len(steps) - 1:
+                raise PlanValidationError("乘积合计和多指标汇总只可接在筛选后，且必须是最后一步。")
+            _validate_summary(tool, args, columns)
+            seen.add(tool)
+            continue
         if order[tool] < stage or (tool != "filter" and tool in seen):
             raise PlanValidationError("工具顺序或调用次数无效。")
         if tool == "select" and ("aggregate" in seen or "calculate_duration" in seen):
@@ -185,15 +231,12 @@ def validate_plan(plan, schema):
             measure, operation, groups, kind = args["measure"], args["operation"], args["group_by"], args["measure_kind"]
             if not isinstance(groups, list) or len(groups) > 3 or any(not isinstance(c, str) or c not in columns or c == "value" for c in groups) or len(set(groups)) != len(groups):
                 raise PlanValidationError("分组字段无效。")
-            if not isinstance(measure, str) or measure not in columns or operation not in AGGREGATE_OPERATIONS or kind not in ("duration", "other"):
+            _validate_metric(measure, operation, columns)
+            if kind not in ("duration", "other"):
                 raise PlanValidationError("聚合字段或操作无效。")
             if measure == "duration_seconds" and kind != "duration":
                 raise PlanValidationError("计算的时长必须标记为时长。")
             measure_type = columns[measure]
-            if operation in ("sum", "avg") and measure_type not in NUMERIC_TYPES:
-                raise PlanValidationError("求和或均值需要数值字段。")
-            if operation in ("max", "min") and measure_type not in NUMERIC_TYPES | DATE_TYPES:
-                raise PlanValidationError("最大值/最小值需要数值或日期字段；文本字段不推断自然顺序。")
             if operation in ("sum", "avg"):
                 value_type = "DECIMAL"
             elif operation in ("count", "distinct_count"):
@@ -207,7 +250,7 @@ def validate_plan(plan, schema):
                 raise PlanValidationError("排序字段或方向无效。")
         elif type(args["count"]) is not int or not 1 <= args["count"] <= 100:
             raise PlanValidationError("结果数量必须是 1 至 100 的整数。")
-    if "select" not in seen and "aggregate" not in seen:
+    if not seen.intersection({"select", "aggregate"} | SUMMARY_TOOLS):
         raise PlanValidationError("计划必须包含 select（明细）或 aggregate（聚合）步骤。")
     return {"status": "ready", "steps": [{"tool": s["tool"], "arguments": dict(s["arguments"])} for s in steps]}
 
@@ -325,6 +368,38 @@ def _context_filter_pairs(context: dict | None) -> set[tuple[str, str]]:
     return pairs
 
 
+def summary_labels(step):
+    args = step["arguments"]
+    if step["tool"] == "sum_product":
+        return [f'{args["left"]} × {args["right"]} 合计']
+    return [f'{m["measure"]} {OPERATION_LABELS[m["operation"]]}' for m in args["metrics"]]
+
+
+def _confirm_summary(plan, answers):
+    step = plan["steps"][-1]
+    tool, args = step["tool"], step["arguments"]
+    if answers == {tool: "confirm"}:
+        return {**plan, "confirmed": answers}
+    if answers == {tool: "cancel"}:
+        raise ModelRefusal("OUT_OF_SCOPE", "已取消计算，请明确字段或筛选条件后重新提问。")
+    if answers:
+        raise PlanValidationError("确认选项与本次汇总不匹配。")
+    operators = {"eq": "=", "ne": "≠", "lt": "<", "lte": "≤", "gt": ">", "gte": "≥"}
+    filters = [s["arguments"] for s in plan["steps"][:-1]]
+    scope = " 且 ".join(f'「{f["field"]}」{operators[f["operator"]]}「{f["value"]}」'
+                       for f in filters) or "全部记录"
+    labels = "、".join(summary_labels(step))
+    if tool == "sum_product":
+        group = f'，按「{args["group_by"][0]}」分组' if args["group_by"] else ""
+        question = (f"在{scope}中{group}，逐行相乘后求和，得到「{labels}」。任一字段为空的行不计，保留零和负数，"
+                    "不会额外排除取消或退货记录。请核对各列的单位，按此计算吗？")
+    else:
+        question = f"在{scope}中分别统计「{labels}」。各项忽略本列空值，使用原始单位。字段和统计方式是否正确？"
+    return {"status": "clarification_required", "id": tool, "question": question,
+            "options": {"confirm": "确认以上字段和范围", "cancel": "取消，重新指定口径"},
+            "pending_plan": plan}
+
+
 def plan_analysis(question: str, schema: TableSchema, *, endpoint: str, model: str, api_key: str,
                   timeout: float = 30, confirmed: dict | None = None, pending_plan: dict | None = None,
                   context: dict | None = None) -> dict:
@@ -342,12 +417,17 @@ def plan_analysis(question: str, schema: TableSchema, *, endpoint: str, model: s
         raise GenerationError("表结构或超时时间无效。")
     answers = dict(confirmed or {})
     for key, value in answers.items():
+        if key in SUMMARY_TOOLS and pending_plan is not None and value in ("confirm", "cancel"):
+            continue
         if key not in _CLARIFICATIONS or not isinstance(value, str) or value not in _CLARIFICATIONS[key]["options"]:
             raise GenerationError("无效的澄清选项。")
     candidate = pending_plan if pending_plan is not None else _request(
         question.strip(), schema, endpoint, model, api_key, timeout, context=context,
     )
     plan = validate_plan(candidate, schema)
+    if context and pending_plan is None and plan["steps"][-1]["tool"] in SUMMARY_TOOLS:
+        # Apply explicit filter removals before presenting the scope for approval.
+        plan = validate_plan(apply_explicit_plan_changes(plan, question), schema)
     inherited_filters = _context_filter_pairs(context)
     for step in plan["steps"]:
         if step["tool"] != "filter":
@@ -366,13 +446,19 @@ def plan_analysis(question: str, schema: TableSchema, *, endpoint: str, model: s
             raise PlanValidationError("问题要求最高/最低的前 N 项，但计划缺少排序步骤。")
     aggregates = [step["arguments"] for step in plan["steps"] if step["tool"] == "aggregate"]
     aggregate = aggregates[0] if aggregates else None
+    terminal = plan["steps"][-1]
+    metrics = terminal["arguments"]["metrics"] if terminal["tool"] == "multi_aggregate" else aggregates
     if _PEOPLE_COUNT_QUESTION.search(question) or _DISTINCT_COUNT_QUESTION.search(question):
-        if aggregate is None or aggregate["operation"] != "distinct_count":
+        if not any(m["operation"] == "distinct_count" for m in metrics):
             raise PlanValidationError(
                 "问题要求去重计数（如人数或多少种），但计划没有使用 distinct_count。"
                 "请选择能唯一标识个体或类别的字段并使用 distinct_count；"
                 "如果确实要统计记录数，请明确写“记录数/条数”。"
             )
+    if terminal["tool"] in SUMMARY_TOOLS:
+        return _confirm_summary(plan, answers)
+    if answers.keys() & SUMMARY_TOOLS:
+        raise PlanValidationError("确认选项与本次计划不匹配。")
     required = ()
     if aggregate is not None:
         tools = {step["tool"] for step in plan["steps"]}

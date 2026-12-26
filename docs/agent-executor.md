@@ -6,6 +6,7 @@
 
 - 明细查询：`filter`、`select`、`sort`、`limit` 组合，不强制聚合；
 - 聚合查询：`filter`、`aggregate`、`sort`、`limit` 组合，`aggregate` 支持 `sum/avg/count/max/min/distinct_count`；
+- `sum_product` 和 `multi_aggregate` 支持单表乘积合计与多指标汇总。
 - `calculate_duration`，用于“计算时间差 → 分组汇总 → 排序”的单表流程。
 
 `question` 可选；官方 HTTP 与历史会话入口会传入原问题，用于核对“按天 Top N”是否被错误地当作记录数。`calculate_duration` 使用用户确认的 `timezone`、`cross_day`、`overlap` 和 `unit`；缺少或无效确认时在执行查询前拒绝。**执行器本身不处理 HTTP；最小后端流程由 `datatalk.agent_api` 通过 `POST /api/agent/questions` 调用执行器（见 [接口草案](api-draft.md)），旧 `/api/questions` 不变。仍未实现多表 JOIN、预测和任意代码执行。**
@@ -18,7 +19,7 @@ from datatalk.agent_executor import execute_plan
 result = execute_plan(file_id, plan, question=None)
 ```
 
-`plan` 是 `agent_planner.plan_analysis` 返回的 `ready` 计划。它必须包含且只能包含 `select`（明细）或 `aggregate`（聚合）之一。包含 `calculate_duration` 时，计划必须带有全部四项确认：
+`plan` 是 `agent_planner.plan_analysis` 返回的 `ready` 计划。它必须包含且只能包含 `select`、`aggregate`、`sum_product` 或 `multi_aggregate`之一。包含 `calculate_duration` 时，计划必须带有全部四项确认：
 
 ```python
 "confirmed": {
@@ -44,14 +45,17 @@ result = execute_plan(file_id, plan, question=None)
 | `filter` | 字段、`operator`（`eq/ne/gt/gte/lt/lte`）、`value`；多个 `filter` 用 `AND` 连接 |
 | `select` | 1–20 个不重复真实字段；明细查询输出这些列，只保留所选字段空间；不能与 `aggregate` 或 `calculate_duration` 组合 |
 | `calculate_duration` | 输入 `start`、`end`；输出 `duration_seconds`（秒）和 `duration_date`（DATE，时长归属日期） |
-| `aggregate` | 有且仅有一个；`sum/avg/count/max/min/distinct_count`，最多 3 个分组列；`count` 统计该字段非空记录数，`distinct_count` 统计该字段非空且去重后的值数；`max/min` 只接受数值或日期字段；输出分组列和 `value` |
+| `aggregate` | `sum/avg/count/max/min/distinct_count`，最多 3 个分组列；`count` 统计该字段非空记录数，`distinct_count` 统计该字段非空且去重后的值数；`max/min` 只接受数值或日期字段；输出分组列和 `value` |
+| `sum_product` | 两个不同数值列按行相乘再求和。任一列为空时该行不计，零和负数照计。没有有效乘积时合计为空。可按一个已有列分组 |
+| `multi_aggregate` | 2 到 3 个不同的字段与操作组合。各项独立排除本列空值，共用筛选条件，不分组，不换算单位 |
 | `sort` | 按当前可用字段排序，方向 `asc/desc`；空值置后，并列时按其余选择字段或分组字段升序稳定排序 |
 | `limit` | 限制返回行数，1 至 100，只能作为最后一步；Top N 只返回 N 行，不额外展开并列值 |
 
-可执行顺序为二选一：
+每个计划选择下列一种流程。
 
 - 明细：筛选 → 选择字段 → 可选排序 → 可选限制数量；
 - 聚合：筛选 → 可选计算时长 → 聚合 → 可选排序 → 可选限制数量。
+- 可选筛选 → 乘积合计或多指标汇总。执行器只接受对应工具的 `confirm` 确认，按字段与运算生成列名，执行一条只读 SQL。整数乘法先扩大为 BIGINT，小数沿用 DuckDB 定点计算，溢出时报错。不会自动过滤退货、取消订单或换算币种。
 
 总步数不超过 5。聚合后只能引用分组列和 `value`。`sort` 和 `limit` 是可选步骤；只有 `limit` 没有 `sort` 时，明细按所选字段、聚合按分组字段升序稳定返回前 N 行。
 

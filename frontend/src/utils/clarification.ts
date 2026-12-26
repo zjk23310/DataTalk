@@ -1,6 +1,8 @@
 import type { ConfirmedStep, QuerySuccessResponse } from '../types';
 
 export const CLARIFICATION_KEY_LABEL: Record<string, string> = {
+  sum_product: '乘积合计',
+  multi_aggregate: '多指标汇总',
   metric: '指标口径',
   order_status: '订单范围',
   input_unit: '原始单位',
@@ -13,6 +15,8 @@ export const CLARIFICATION_KEY_LABEL: Record<string, string> = {
 };
 
 export const CLARIFICATION_OPTION_LABEL: Record<string, Record<string, string>> = {
+  sum_product: { confirm: '已确认公式和范围', cancel: '已取消' },
+  multi_aggregate: { confirm: '已确认各项指标和范围', cancel: '已取消' },
   metric: { quantity: '销售数量', amount: '销售金额' },
   order_status: { completed: '仅已完成订单', all: '全部订单（含已取消订单）' },
   unit: { seconds: '秒', minutes: '分钟', hours: '小时' },

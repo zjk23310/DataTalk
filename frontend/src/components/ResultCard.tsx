@@ -260,14 +260,16 @@ export function ResultCard({
     };
   }, [data, layers.length, currentLayer]);
 
+  const isProduct = activeData.plan?.steps?.some(step => step.tool === 'sum_product');
+  const isSummary = isProduct || activeData.plan?.steps?.some(step => step.tool === 'multi_aggregate');
   const chartSpec = useMemo(
     () => (activeData.chart
       ? chartSpecFromHint(activeData.chart)
       : inferChartSpec(activeData.chart_columns ?? activeData.columns, activeData.chart_rows ?? activeData.rows,
-        activeData.chart_type, Boolean(activeData.plan), Boolean(activeData.chart_rows))),
-    [activeData],
+        activeData.chart_type, Boolean(activeData.plan) && !isProduct, Boolean(activeData.chart_rows))),
+    [activeData, isProduct],
   );
-  const kpi = useMemo(() => inferKpiSummary(activeData.columns, activeData.rows), [activeData]);
+  const kpi = useMemo(() => isSummary ? null : inferKpiSummary(activeData.columns, activeData.rows), [activeData, isSummary]);
   const filters = useMemo(() => {
     if (activeData.filters && (activeData.filters.length || activeData.analysis_action)) {
       return activeData.filters;
@@ -829,7 +831,7 @@ export function ResultCard({
                                 key={cIdx}
                                 className={`${isNum ? 'num-cell mono' : ''} ${isNull ? 'null-cell' : ''}`}
                               >
-                                {formatCellValue(cell)}
+                                {isSummary && typeof cell === 'number' ? String(cell) : formatCellValue(cell)}
                               </td>
                             );
                           })}

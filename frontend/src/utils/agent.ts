@@ -6,6 +6,8 @@ const AGENT_TOOL_LABELS: Record<string, string> = {
   calculate_duration: '计算时长',
   select: '选择字段',
   aggregate: '聚合',
+  sum_product: '逐行相乘后求和',
+  multi_aggregate: '多指标汇总',
   sort: '排序',
   limit: '限制数量',
 };
@@ -38,6 +40,16 @@ export function answerSummary(data: QuerySuccessResponse, unit: string | null): 
   const aggregate = steps.find(step => step.tool === 'aggregate')?.arguments;
   const [first] = data.rows;
   const size = data.rows.length;
+  if (steps.some(step => step.tool === 'multi_aggregate')) {
+    return data.columns.map((label, i) =>
+      `「${label}」${first[i] == null ? '没有可用值' : String(first[i])}`
+    ).join('，') + '。';
+  }
+  if (steps.some(step => step.tool === 'sum_product')) {
+    const i = data.columns.length - 1;
+    const scope = i === 1 ? `按「${data.columns[0]}」分组，返回 ${size} 组。以「${first[0] ?? '空值'}」为例，` : '';
+    return scope + `「${data.columns[i]}」${first[i] == null ? '没有可用值' : '为 ' + first[i]}。`;
+  }
   if (aggregate) {
     const operation = String(aggregate.operation);
     const groups = textList(aggregate.group_by);
@@ -67,6 +79,14 @@ export function answerSummary(data: QuerySuccessResponse, unit: string | null): 
 
 function formatStep(step: AgentPlanStep): string {
   const args = step.arguments ?? {};
+  if (step.tool === 'sum_product') {
+    const groups = textList(args.group_by);
+    return `逐行相乘后求和（${args.left} × ${args.right}${groups.length ? '，按 ' + groups[0] + ' 分组' : ''}）`;
+  }
+  if (step.tool === 'multi_aggregate' && Array.isArray(args.metrics)) {
+    const metrics = args.metrics.map(m => `「${m.measure}」${AGGREGATE_OPERATION_LABELS[m.operation] ?? m.operation}`);
+    return `多指标汇总（${metrics.join('、')}）`;
+  }
   if (step.tool === 'select') {
     const fields = textList(args.fields);
     if (fields.length > 0) {

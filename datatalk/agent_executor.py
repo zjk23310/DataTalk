@@ -10,7 +10,7 @@ timezone, cross-day, overlap and output-unit settings.
 import math
 import re
 
-from .agent_planner import validate_plan
+from .agent_planner import SUMMARY_TOOLS, summary_labels, validate_plan
 from .data_service import execute_query, get_schema
 from .errors import DataError
 from .sql_generator import GenerationError
@@ -190,16 +190,47 @@ def _detail_sql(filters, fields, sort, limit) -> str:
     return sql
 
 
+def _metric_sql(aggregate) -> str:
+    measure = _identifier(aggregate["measure"])
+    operation = aggregate["operation"]
+    if operation == "distinct_count":
+        return f"COUNT(DISTINCT {measure})"
+    return f"{operation.upper()}({measure})"
+
+
+def _execute_summary(file_id, checked, confirmed, schema):
+    step = checked["steps"][-1]
+    tool, args = step["tool"], step["arguments"]
+    if confirmed != {tool: "confirm"}:
+        raise DataError("INVALID_ARGUMENT", "请先确认汇总字段和统计范围。")
+    filters = [s["arguments"] for s in checked["steps"][:-1]]
+    groups = [_identifier(name) for name in args.get("group_by", [])]
+    labels = summary_labels(step)
+    if tool == "sum_product":
+        left, right = _identifier(args["left"]), _identifier(args["right"])
+        # Widen integer products before multiplication. Preserve decimal scales.
+        types = {c.name: c.type.upper() for c in schema.columns}
+        if types[args["left"]] == types[args["right"]] == "INTEGER":
+            left = f"CAST({left} AS BIGINT)"
+        expressions = [f"SUM({left} * {right})"]
+        note = "逐行相乘后求和，跳过任一字段为空的行，零和负数照计。"
+    else:
+        expressions = [_metric_sql(metric) for metric in args["metrics"]]
+        note = "各指标按原始单位独立统计，分别忽略本列空值。"
+    selected = groups + [f"{expr} AS {_identifier(label)}" for expr, label in zip(expressions, labels)]
+    sql = "SELECT " + ", ".join(selected) + ' FROM "sales"' + _where_sql(_filter_clauses(filters))
+    if groups:
+        sql += " GROUP BY " + ", ".join(groups)
+    result = execute_query(file_id, sql)
+    result["message"] = _append_note(result["message"], note)
+    return result
+
+
 def _aggregate_sql(filters, aggregate, sort, limit, units=None) -> str:
     clauses = _filter_clauses(filters)
     groups = aggregate["group_by"]
     selected = [_identifier(name) for name in groups]
-    measure = _identifier(aggregate["measure"])
-    operation = aggregate["operation"]
-    if operation == "distinct_count":
-        expression = f"COUNT(DISTINCT {measure})"
-    else:
-        expression = f"{operation.upper()}({measure})"
+    expression = _metric_sql(aggregate)
     if units:
         factor_in = _EXISTING_UNIT_SECONDS[units["input_unit"]]
         factor_out = _EXISTING_UNIT_SECONDS[units["output_unit"]]
@@ -461,6 +492,8 @@ def execute_plan(file_id: str, plan: dict, *, question: str | None = None) -> di
     except GenerationError as exc:
         raise DataError("INVALID_ARGUMENT", str(exc)) from None
 
+    if checked["steps"][-1]["tool"] in SUMMARY_TOOLS:
+        return _execute_summary(file_id, checked, confirmed, schema)
     filters, duration, select_fields, aggregate, sort, limit = _split_steps(checked)
     if select_fields is not None:
         if duration is not None or aggregate is not None:
