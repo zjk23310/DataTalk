@@ -104,6 +104,8 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 
 ### 乘积合计与多指标汇总
 
+单表 Agent 成功结果可用 `POST /api/sessions/{session_id}/messages/{source_id}/rerun` 调整。原消息 ID 标识不可变的计划版本。请求体只接受 `file_id` 和修改后的 `steps` 数组，沿用[计划结构](agent-planner.md)。可更换字段、计算参数、筛选、分组、排序和数量，保留原有核心工具类型。服务端复核会话、原文件和计划，不接收 SQL、已确认参数或客户端指定的结果。重新计算不调用模型，涉及公式、单位或时间等口径时重新确认，续答沿用当前会话 questions 接口，发送 clarification_id 与 choice。新消息的 context.referenced_message_id 指向原消息，原结果不变。
+
 用户提问后，服务端返回 `clarification_required`，`id` 为工具名。确认卡展示本次的公式或指标列表、筛选范围和空值规则。用最新 `clarification_id` 和 `choice` 继续，临时接口还需原 `file_id` 和 `session_id`。选择 `confirm` 执行，选择 `cancel` 结束并返回 `OUT_OF_SCOPE`。客户端不提交工具计划。
 
 | 用户问题 | 服务端计划的最后一步 | 结果 |
