@@ -1,0 +1,70 @@
+{
+  "time": "2026-12-26 21:38:17",
+  "mode": "http",
+  "suite": "questions",
+  "api": "questions",
+  "commit": "d4217a5",
+  "base_url": "http://127.0.0.1:8000",
+  "data_sha1": "d366ec54191d",
+  "model": "deepseek-v4-pro",
+  "python": "3.11.9",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "total": 4,
+  "results": [
+    {
+      "id": "Q06",
+      "question": "订单取消率是多少（按笔数，百分比，保留一位小数）？",
+      "expected": "16.7",
+      "expected_type": "number",
+      "ok": false,
+      "note": "未匹配期望值 16.7",
+      "judged_by": "value",
+      "ms": 30740,
+      "status": "error",
+      "code": "TIMEOUT",
+      "sql": ""
+    },
+    {
+      "id": "Q11",
+      "question": "单笔订单金额大于 200 的订单有几笔（含取消）？",
+      "expected": "2",
+      "expected_type": "number",
+      "ok": true,
+      "note": "匹配 2.0",
+      "judged_by": "value",
+      "ms": 14564,
+      "status": "success",
+      "code": "",
+      "sql": "SELECT COUNT(DISTINCT \"订单编号\") AS \"订单数\" FROM \"sales\" WHERE \"订单金额\" > 200"
+    },
+    {
+      "id": "Q16",
+      "question": "各月份销售额分别是多少（仅已完成）？",
+      "expected": "2026-02:540.0|2026-03:504.0|2026-01:248.0|2026-04:140.0",
+      "expected_type": "pairs",
+      "ok": true,
+      "note": "全部键值匹配",
+      "judged_by": "value",
+      "ms": 17273,
+      "status": "success",
+      "code": "",
+      "sql": "SELECT STRFTIME(\"订单日期\", '%Y-%m') AS \"月份\", SUM(\"订单金额\") AS \"销售额\" FROM \"sales\" WHERE \"订单状态\" = '已完成' GROUP BY STRFTIME(\"订单日期\", '%Y-%m') ORDER BY \"月份\""
+    },
+    {
+      "id": "Q22",
+      "question": "已完成订单中哪个月份的销售额最低？",
+      "expected": "2026-04",
+      "expected_type": "text",
+      "ok": false,
+      "note": "未命中期望文本 2026-04",
+      "judged_by": "value",
+      "ms": 30519,
+      "status": "error",
+      "code": "TIMEOUT",
+      "sql": ""
+    }
+  ],
+  "passed": 2,
+  "accuracy": 0.5,
+  "refuse_by_keyword": 0
+}

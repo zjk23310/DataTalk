@@ -1,8 +1,8 @@
 # D：M2 集成验收记录
 
 - 日期：2026-12-26
-- 分支：`docs/m2-report`
-- 代码基线：`ebce059`，另含本轮未提交的澄清规则、别名归一等修复
+- 分支：`main`
+- 代码基线：`d4217a5`（已包含 PR #33 和 `feature/agent-product-multi-metrics`）
 - 环境：Windows，Python 3.11.9，Node 24.18.0，本地单进程服务
 - 数据：仓库内合成样例；不使用真实业务数据
 
@@ -10,8 +10,8 @@
 
 | 检查 | 结果 |
 | --- | --- |
-| 后端全量 | `pytest -q tests`：482 passed，20 subtests passed |
-| 前端全量 | `npm test -- --maxWorkers=1`：84 passed，2 skipped |
+| 后端全量 | `pytest -q tests`：537 passed，20 subtests passed |
+| 前端全量 | `npm test -- --maxWorkers=1`：87 passed，2 skipped |
 | 前端构建 | `npm run build`：通过 |
 | 安全回归 | `pytest -q tests/test_database.py -k "security or reference_sql"`：40 passed，19 deselected |
 | 评测集校验 | `run_eval.py --check` 与 `--suite clarify --check` 通过，判定器自检 9 条通过 |
@@ -19,8 +19,8 @@
 ## 二、真实模型结果
 
 - 模型：`deepseek-v4-pro`
-- 结果文件：`eval/results/20261226-1901-questions-RUN.json`、`eval/results/20261226-1901-clarify-RUN.json`
-- 31 题：29/31；剩余 Q06、Q08 为模型超时
+- 结果文件：`eval/results/20261226-2129-questions-RUN.json`、`eval/results/20261226-2130-clarify-RUN.json`
+- 31 题：27/31；剩余 Q06、Q11、Q22 为模型超时，Q16 为月份分组键格式不一致
 - 13 条澄清：13/13；正向 10/10、负向 3/3
 - 安全用例：13 条全部通过
 
@@ -69,16 +69,15 @@
 - 服务器地址：`http://101.37.31.227:8080`。2026-12-26 探测根路径、`/api/sessions`、`/api/reports` 均返回 HTTP 200，`/openapi.json` 包含报告接口；当前探测使用 HTTP，HTTPS 连接失败。
 - 服务器部署已提供可用地址，但 HTTPS、访问控制、文件生命周期、备份和删除策略仍待确认。
 - 手机版网页已由其他成员完成评测，D 本轮未做独立视口复跑。
-- `origin/feature/agent-product-multi-metrics` 已确定纳入本版本；截至本记录，远程 `main` 尚未包含提交 `215df5e`，需要合并并完成回归后才能作为冻结内容。
+- `origin/feature/agent-product-multi-metrics` 的后续提交已通过 PR #34 合并到 `main`（`d4217a5`），合并后的自动测试和真实模型评测已完成。
 
 ## 八、剩余缺口
 
-- Q06、Q08 仍可能出现约 30 秒模型超时；
+- Q06、Q11、Q22 仍可能出现约 30 秒模型超时，Q16 的月份分组键格式可能不稳定；
 - “查看可视化”原版多候选面板、原生直方图原入口、图表点击“与上月比较”原入口未单独实现；
 - 网页多文件移除操作仍未完成；
 - 服务器 HTTPS、访问控制、文件生命周期和生产环境验证仍待确认；
-- Agent 功能分支尚未合并到远程 `main`，合并后的回归尚未执行。
 
 ## 九、结论
 
-本轮集成验收覆盖了多表比较、Excel 工作表、会话与报告重启恢复、Agent 工具执行与参数澄清；自动测试、前端全量测试和安全回归均通过。31 题 29/31、澄清 13/13，已达到 M2 的数值门槛。已知缺口保留在第七节，不将其记为通过。
+本轮集成验收覆盖了多表比较、Excel 工作表、会话与报告重启恢复、Agent 工具执行与参数澄清；自动测试、前端全量测试和安全回归均通过。31 题 27/31、澄清 13/13，已达到 M2 的数值门槛。已知缺口保留在第八节，不将其记为通过；冻结记录见 [M2 代码冻结记录](D-M2-freeze.md)。
