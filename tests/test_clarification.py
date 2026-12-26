@@ -57,6 +57,34 @@ class ClarificationTests(unittest.TestCase):
         self.assertEqual(next_clarification("各商品类别的销售额分别是多少？", SAMPLE_SALES_SCHEMA)["id"], "order_status")
         self.assertIsNone(next_clarification("不包括已完成订单的销售额", SAMPLE_SALES_SCHEMA))
         self.assertIsNone(next_clarification("已取消订单的销售额", SAMPLE_SALES_SCHEMA))
+        self.assertIsNone(next_clarification("各商品类别的销售额分别是多少（仅已完成）？", SAMPLE_SALES_SCHEMA))
+        self.assertIsNone(next_clarification("单笔订单金额大于 200 的订单有几笔（含取消）？", SAMPLE_SALES_SCHEMA))
+        self.assertIsNone(next_clarification("2026 年 3 月销售额比 2 月少了多少钱（仅已完成）？", SAMPLE_SALES_SCHEMA))
+
+    def test_new_semantic_ambiguities_before_model(self):
+        cases = [
+            ("卖得最好的商品是哪个？", "ranking_metric"),
+            ("排名前三的是什么？", "ranking_granularity"),
+            ("客单价是多少？", "average_order_value"),
+            ("哪个品类贡献最大？", "contribution_metric"),
+        ]
+        for question, expected in cases:
+            with self.subTest(question=question):
+                self.assertEqual(next_clarification(question, SAMPLE_SALES_SCHEMA)["id"], expected)
+
+    def test_ranking_and_contribution_follow_up_clarifications(self):
+        following = [
+            ("卖得最好的商品是哪个？", {"ranking_metric": "amount"}, "order_status"),
+            ("排名前三的是什么？", {"ranking_granularity": "product"}, "ranking_metric"),
+            ("客单价是多少？", {"average_order_value": "order_count"}, "order_status"),
+            ("哪个品类贡献最大？", {"contribution_metric": "amount_share"}, "order_status"),
+        ]
+        for question, answers, expected in following:
+            with self.subTest(question=question):
+                self.assertEqual(
+                    next_clarification(question, SAMPLE_SALES_SCHEMA, answers=answers)["id"],
+                    expected,
+                )
 
     def test_invalid_answer_does_not_call_model(self):
         with patch("datatalk.clarification.generate_sql") as generate:

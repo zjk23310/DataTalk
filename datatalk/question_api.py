@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .clarification import QUESTIONS, process_question
 from .config import load_config
-from .data_service import execute_query, get_schema
+from .data_service import execute_query, get_schema, normalize_filter_literals
 from .errors import DataError
 from .sql_generator import GenerationError, ModelRefusal, ModelTimeout
 
@@ -102,7 +102,7 @@ def ask_question(request: QuestionRequest):
     if result["status"] == "clarification_required":
         return {**result, "clarification_id": _save(request.file_id, question, answers, result)}
 
-    response = execute_query(request.file_id, result["sql"])
+    response = execute_query(request.file_id, normalize_filter_literals(request.file_id, result["sql"]))
     response["clarifications"] = result["clarifications"]
     response["generation_attempts"] = result["generation_attempts"]
     return response
