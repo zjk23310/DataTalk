@@ -13,7 +13,7 @@
 
 项目已于 2026-12-26 在 `main` 的 `d4217a5` 冻结。最近一次真实模型评测结果为 31 题 27/31、澄清 13/13、安全 13 条通过；后端全量测试 537 项、前端 87 项通过（2 项跳过），前端生产构建通过。全量执行还覆盖 sales-rich 13/15、sales-edge 12/14、sales-volume 7/10、time-duration 7/8、time-interval 7/10；方案比较中无字段信息的 A 组为 9/31，提供字段信息的 B 组为 27/31。31 题中仍有 Q06、Q11、Q16、Q22 失败。详见 [M2 冻结记录](docs/D-M2-freeze.md)、[项目整体报告](docs/项目整体报告.docx)、[M2 测试结果](docs/D-M2-result.md)、[全量评测与 PoC 报告](docs/D-M2-poc-report.md) 和 [M2 集成验收记录](docs/D-M2-integration-acceptance.md)。
 
-项目文档：[摘要](docs/摘要.md)、[Agentic 开发反思](docs/Agentic开发反思.md)、[开放问题与风险](docs/开放问题与风险.md)、[AI 工具反思](docs/AI工具反思.md)、[答辩提纲](docs/答辩提纲.md)。
+项目文档：[摘要](docs/摘要.md)、[细化设计](docs/细化设计.md)、[变更日志](docs/变更日志.md)、[Agentic 开发反思](docs/Agentic开发反思.md)、[开放问题与风险](docs/开放问题与风险.md)、[AI 工具反思](docs/AI工具反思.md)、[答辩提纲](docs/答辩提纲.md)。
 
 
 ## 原型目标
