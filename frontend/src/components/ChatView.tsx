@@ -11,7 +11,8 @@ import {
 import type { HistoryFile } from '../api/history';
 import type { ReportItemInput } from '../api/reports';
 import { fetchExcelSheets } from '../api/client';
-import type { ChatItem, FileInfo, QuestionMode, SqlDrawerPayload } from '../types';
+import type { AgentPlanStep, ChatItem, FileInfo, QuestionMode, SqlDrawerPayload } from '../types';
+import { PlanEditor } from './PlanEditor';
 import { getAgentExampleQuestions } from '../utils/agent';
 import { useMediaQuery } from '../utils/useMediaQuery';
 import { ClarificationCard } from './ClarificationCard';
@@ -35,6 +36,7 @@ interface ChatViewProps {
   onAttachFile: (files: File[], sheet?: string) => Promise<boolean>;
   onModeChange: (mode: QuestionMode) => void;
   onSendQuestion: (question: string) => void;
+  onRerun: (messageId: string, steps: AgentPlanStep[]) => void;
   onConfirmClarification: (
     itemId: string,
     clarificationId: string,
@@ -113,6 +115,7 @@ export function ChatView({
   onAttachFile,
   onModeChange,
   onSendQuestion,
+  onRerun,
   onConfirmClarification,
   onCancelClarification,
   onClearChat,
@@ -589,22 +592,29 @@ export function ChatView({
                 );
               }
               if (item.kind === 'result') {
-                const resultFileId = item.data.scope?.file_id ?? item.data.file_id;
+                const resultFileId = item.data.scope?.file_id ?? item.data.file_id ?? item.data.context?.file_id;
+                const messageId = item.data.message_id;
                 const resultFile = resultFileId
                   ? files.find((file) => file.file_id === resultFileId)
                   : undefined;
                 return (
-                  <ResultCard
-                    key={item.id}
-                    originalQuestion={item.originalQuestion}
-                    data={item.data}
-                    confirmedSteps={item.confirmedSteps}
-                    onOpenSql={onOpenSql}
-                    onAddToReport={onAddToReport}
-                    sessionId={sessionId}
-                    fileColumns={resultFile?.available ? resultFile.columns : null}
-                    resetKey={`${sessionId ?? ''}:${selectedFileId}`}
-                  />
+                  <div key={item.id}>
+                    <ResultCard
+                      originalQuestion={item.originalQuestion}
+                      data={item.data}
+                      confirmedSteps={item.confirmedSteps}
+                      onOpenSql={onOpenSql}
+                      onAddToReport={onAddToReport}
+                      sessionId={sessionId}
+                      fileColumns={resultFile?.available ? resultFile.columns : null}
+                      resetKey={`${sessionId ?? ''}:${selectedFileId}`}
+                    />
+                    {sessionId && messageId && item.data.plan && resultFileId === activeFile.file_id && (
+                      <PlanEditor plan={item.data.plan} columns={activeFile.columns}
+                        disabled={busy || hasPendingClarification || Boolean(fileUnavailable)}
+                        onRun={steps => onRerun(messageId, steps)} />
+                    )}
+                  </div>
                 );
               }
               return (

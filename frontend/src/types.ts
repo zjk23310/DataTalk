@@ -181,6 +181,7 @@ export interface ChartResultHint {
 
 export interface QuerySuccessResponse {
   status: 'success';
+  message_id?: string;
   sql: string;
   columns: string[];
   rows: CellValue[][];

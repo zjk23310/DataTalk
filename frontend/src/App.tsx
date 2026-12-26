@@ -10,6 +10,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { postQuestion, uploadCsvFile } from './api/client';
+import { rerunPlan } from './api/history';
 import { askHistory, attachHistoryFile, createHistory, deleteHistory, getHistory, listHistory, type HistoryFile, type HistorySummary } from './api/history';
 import type { ReportItemInput } from './api/reports';
 import { historyToChat } from './utils/history';
@@ -21,6 +22,7 @@ import { SqlDrawer } from './components/SqlDrawer';
 import { UploadView } from './components/UploadView';
 import type {
   ActiveTab,
+  AgentPlanStep,
   ApiErrorResponse,
   ChatItem,
   ConfirmedStep,
@@ -323,7 +325,7 @@ export function App() {
     });
   };
 
-  const handleSendQuestion = async (question: string) => {
+  const handleSendQuestion = async (question: string, edit?: { messageId: string; steps: AgentPlanStep[] }) => {
     if (!currentFile || busy || fileUnavailable) {
       return;
     }
@@ -332,7 +334,7 @@ export function App() {
       return;
     }
 
-    const mode = questionMode;
+    const mode = edit ? 'agent' : questionMode;
     const targetFileId = selectedFileId ?? currentFile.file_id;
     const userItem: ChatItem = {
       id: nextId('user'),
@@ -349,7 +351,8 @@ export function App() {
       fileId: targetFileId,
       question: trimmed,
       startedAt: Date.now(),
-      stepLabel: mode === 'agent' ? '正在生成分析计划并检查口径…' : '正在解析问题并检查口径…',
+      stepLabel: edit ? '正在检查调整后的分析条件…'
+        : mode === 'agent' ? '正在生成分析计划并检查口径…' : '正在解析问题并检查口径…',
     };
 
     setChatItems((prev) => [...prev, userItem, loadingItem]);
@@ -368,10 +371,9 @@ export function App() {
           sessionId = created.data.session_id;
           setAgentSessionId(sessionId);
         }
-        response = await askHistory(sessionId, {
-          question: trimmed,
-          file_id: targetFileId,
-        });
+        response = edit
+          ? await rerunPlan(sessionId, edit.messageId, targetFileId, edit.steps)
+          : await askHistory(sessionId, { question: trimmed, file_id: targetFileId });
       } else {
         response = await postQuestion({ file_id: currentFile.file_id, question: trimmed });
       }
@@ -655,6 +657,7 @@ export function App() {
               onAttachFile={handleAttachFiles}
               onModeChange={setQuestionMode}
               onSendQuestion={(q) => void handleSendQuestion(q)}
+              onRerun={(messageId, steps) => void handleSendQuestion('调整分析条件并重新计算', { messageId, steps })}
               onConfirmClarification={(itemId, cId, key, label) =>
                 void handleConfirmClarification(itemId, cId, key, label)
               }

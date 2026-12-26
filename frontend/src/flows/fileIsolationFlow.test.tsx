@@ -41,6 +41,11 @@ const fileB = {
 
 const successA = {
   status: 'success',
+  message_id: 'm1',
+  context: { file_id: 'file-a' },
+  plan: { status: 'ready', steps: [
+    { tool: 'aggregate', arguments: { measure: '订单金额', operation: 'sum', measure_kind: 'other', group_by: ['商品类别'] } },
+  ] },
   sql: 'SELECT category_a',
   columns: ['商品类别', 'value'],
   rows: [['食品', 650], ['家居', 532]],
@@ -186,6 +191,10 @@ async function openSession() {
         fields: [],
       });
     }
+    if (url === '/api/sessions/sess-1/messages/m1/rerun') {
+      return jsonResponse({ ...successA, message_id: 'm4', rows: [['食品', 325]],
+        plan: { status: 'ready', steps: JSON.parse(String(init?.body)).steps } });
+    }
     if (url === '/api/sessions/sess-1/questions' && init?.method === 'POST') {
       return jsonResponse(successA);
     }
@@ -218,6 +227,34 @@ async function openSession() {
 }
 
 describe('per-file chat timeline isolation (frontend only)', () => {
+  it('edits a restored plan on its own table and appends a separate answer', async () => {
+    const fetchMock = await openSession();
+    const click = async (text: string) => {
+      const btn = Array.from(container.querySelectorAll<HTMLButtonElement>('.plan-editor button'))
+        .find(b => b.textContent === text)!;
+      await act(async () => btn.click());
+    };
+    await click('调整分析条件');
+    const operation = container.querySelector<HTMLOptionElement>('.plan-editor option[value="avg"]')!.closest('select')!;
+    act(() => setSelectValue(operation, 'avg'));
+    await click('添加排序');
+    await click('限制行数');
+    await click('重新计算');
+    const call = fetchMock.mock.calls.find(([path]) => path === '/api/sessions/sess-1/messages/m1/rerun');
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual({
+      file_id: 'file-a', steps: [
+        { tool: 'aggregate', arguments: { measure: '订单金额', operation: 'avg', measure_kind: 'other', group_by: ['商品类别'] } },
+        { tool: 'sort', arguments: { field: 'value', direction: 'desc' } },
+        { tool: 'limit', arguments: { count: 10 } },
+      ],
+    });
+    expect(chatText()).toContain('650');
+    expect(chatText()).toContain('325');
+    expect(container.querySelectorAll('.plan-editor')).toHaveLength(2);
+    await act(async () => setSelectValue(topSelect(), 'file-b'));
+    expect(chatText()).not.toContain('325');
+  });
+
   it('clears deleted files without sending a new overview request for them', async () => {
     const fetchMock = await openSession();
     await act(async () => setSelectValue(topSelect(), 'file-b'));
