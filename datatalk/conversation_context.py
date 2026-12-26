@@ -143,7 +143,7 @@ def _history_fields(context: dict) -> set[str]:
         args = step.get("arguments") or {}
         if step.get("tool") == "filter" and isinstance(args.get("field"), str):
             fields.add(args["field"])
-        if step.get("tool") == "sum_product":
+        if step.get("tool") in ("sum_product", "derive"):
             fields.update((args["left"], args["right"]))
         if step.get("tool") == "multi_aggregate":
             fields.update(m["measure"] for m in args["metrics"])
@@ -574,6 +574,10 @@ def compatible_with_schema(context: dict, schema) -> bool:
             if args.get("start") not in types or args.get("end") not in types:
                 return False
             produced.update(("duration_seconds", "duration_date"))
+        elif tool == "derive":
+            if args.get("left") not in types or args.get("right") not in types:
+                return False
+            types[args["name"]] = "DECIMAL"
         elif tool == "sum_product":
             if any(c not in types for c in [args.get("left"), args.get("right"), *args.get("group_by", [])]):
                 return False

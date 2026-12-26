@@ -10,7 +10,7 @@ timezone, cross-day, overlap and output-unit settings.
 import math
 import re
 
-from .agent_planner import SUMMARY_TOOLS, summary_labels, validate_plan
+from .agent_planner import ARITHMETIC, SUMMARY_TOOLS, summary_labels, validate_plan
 from .data_service import execute_query, get_schema
 from .errors import DataError
 from .sql_generator import GenerationError
@@ -157,12 +157,15 @@ def _detail_grain_note(file_id, question, schema, filters, fields) -> str | None
 
 def _split_steps(plan: dict):
     filters, duration, select_fields, aggregate, sort, limit = [], None, None, None, None, None
+    derived = None
     for step in plan["steps"]:
         tool, args = step["tool"], step["arguments"]
         if tool == "filter":
             filters.append(args)
         elif tool == "calculate_duration":
             duration = args
+        elif tool == "derive":
+            derived = args
         elif tool == "select":
             select_fields = args["fields"]
         elif tool == "aggregate":
@@ -176,12 +179,12 @@ def _split_steps(plan: dict):
                 "NOT_SUPPORTED",
                 "当前执行器仅支持 filter、calculate_duration、select、aggregate、sort、limit 工具组合。",
             )
-    return filters, duration, select_fields, aggregate, sort, limit
+    return filters, duration, derived, select_fields, aggregate, sort, limit
 
 
-def _detail_sql(filters, fields, sort, limit) -> str:
+def _detail_sql(filters, fields, sort, limit, source='"sales"') -> str:
     sql = (
-        "SELECT " + ", ".join(_identifier(name) for name in fields) + ' FROM "sales"'
+        "SELECT " + ", ".join(_identifier(name) for name in fields) + " FROM " + source
         + _where_sql(_filter_clauses(filters))
     )
     sql += _order_sql(sort, fields, default_order=bool(limit))
@@ -198,6 +201,22 @@ def _metric_sql(aggregate) -> str:
     return f"{operation.upper()}({measure})"
 
 
+def _arithmetic_sql(args, schema):
+    left, right = _identifier(args["left"]), _identifier(args["right"])
+    types = {c.name: c.type.upper() for c in schema.columns}
+    if types[args["left"]] == types[args["right"]] == "INTEGER":
+        left = f"CAST({left} AS BIGINT)"
+    if args["operator"] == "divide":
+        right = f"NULLIF({right}, 0)"
+    return f'{left} {ARITHMETIC[args["operator"]]} {right}'
+
+
+def _derived_source(args, schema, filters):
+    expression = _arithmetic_sql(args, schema)
+    where = _where_sql(_filter_clauses(filters))
+    return f'(SELECT *, {expression} AS {_identifier(args["name"])} FROM "sales"{where}) AS derived'
+
+
 def _execute_summary(file_id, checked, confirmed, schema):
     step = checked["steps"][-1]
     tool, args = step["tool"], step["arguments"]
@@ -207,12 +226,8 @@ def _execute_summary(file_id, checked, confirmed, schema):
     groups = [_identifier(name) for name in args.get("group_by", [])]
     labels = summary_labels(step)
     if tool == "sum_product":
-        left, right = _identifier(args["left"]), _identifier(args["right"])
-        # Widen integer products before multiplication. Preserve decimal scales.
-        types = {c.name: c.type.upper() for c in schema.columns}
-        if types[args["left"]] == types[args["right"]] == "INTEGER":
-            left = f"CAST({left} AS BIGINT)"
-        expressions = [f"SUM({left} * {right})"]
+        product = _arithmetic_sql({**args, "operator": "multiply"}, schema)
+        expressions = [f"SUM({product})"]
         note = "逐行相乘后求和，跳过任一字段为空的行，零和负数照计。"
     else:
         expressions = [_metric_sql(metric) for metric in args["metrics"]]
@@ -226,7 +241,7 @@ def _execute_summary(file_id, checked, confirmed, schema):
     return result
 
 
-def _aggregate_sql(filters, aggregate, sort, limit, units=None) -> str:
+def _aggregate_sql(filters, aggregate, sort, limit, units=None, source='"sales"') -> str:
     clauses = _filter_clauses(filters)
     groups = aggregate["group_by"]
     selected = [_identifier(name) for name in groups]
@@ -236,7 +251,7 @@ def _aggregate_sql(filters, aggregate, sort, limit, units=None) -> str:
         factor_out = _EXISTING_UNIT_SECONDS[units["output_unit"]]
         expression = f"({expression} * {factor_in}.0 / {factor_out}.0)"
     selected.append(f'{expression} AS "value"')
-    sql = "SELECT " + ", ".join(selected) + ' FROM "sales"'
+    sql = "SELECT " + ", ".join(selected) + " FROM " + source
     if clauses:
         sql += " WHERE " + " AND ".join(clauses)
     if groups:
@@ -494,12 +509,18 @@ def execute_plan(file_id: str, plan: dict, *, question: str | None = None) -> di
 
     if checked["steps"][-1]["tool"] in SUMMARY_TOOLS:
         return _execute_summary(file_id, checked, confirmed, schema)
-    filters, duration, select_fields, aggregate, sort, limit = _split_steps(checked)
+    filters, duration, derived, select_fields, aggregate, sort, limit = _split_steps(checked)
+    source = '"sales"'
+    if derived:
+        confirmed = dict(confirmed or {})
+        if confirmed.pop("derive", None) != "confirm":
+            raise DataError("INVALID_ARGUMENT", "请先确认临时字段的计算口径。")
+        source = _derived_source(derived, schema, filters)
     if select_fields is not None:
         if duration is not None or aggregate is not None:
             raise DataError("INVALID_ARGUMENT", "明细查询不能与聚合或计算时长步骤组合。")
         grain_note = _detail_grain_note(file_id, question, schema, filters, select_fields)
-        result = execute_query(file_id, _detail_sql(filters, select_fields, sort, limit))
+        result = execute_query(file_id, _detail_sql([] if derived else filters, select_fields, sort, limit, source))
         note = _limit_note(sort, select_fields, limit)
         notes = " ".join(item for item in (grain_note, note) if item)
         if notes:
@@ -520,7 +541,7 @@ def execute_plan(file_id: str, plan: dict, *, question: str | None = None) -> di
             ):
                 raise DataError("INVALID_ARGUMENT", "已有时长列需要确认原始单位和输出单位。")
             units = confirmed
-        result = execute_query(file_id, _aggregate_sql(filters, aggregate, sort, limit, units))
+        result = execute_query(file_id, _aggregate_sql([] if derived else filters, aggregate, sort, limit, units, source))
         if units:
             result["unit"] = units["output_unit"]
         note = _limit_note(sort, aggregate["group_by"], limit)

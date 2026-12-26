@@ -278,7 +278,7 @@ def _ambiguous_same_name_file(question: str, files: list[dict]) -> bool:
 def _apply_explicit_changes(plan: dict, question: str, schema) -> dict:
     if not isinstance(plan, dict) or plan.get("status") != "ready":
         return plan
-    if plan.get("confirmed", {}).keys() & SUMMARY_TOOLS:
+    if plan.get("confirmed", {}).keys() & (SUMMARY_TOOLS | {"derive"}):
         # Never rewrite the scope after the user has approved the displayed plan.
         return plan
     changed = apply_explicit_plan_changes(plan, question)

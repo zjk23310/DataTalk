@@ -79,6 +79,11 @@ export function answerSummary(data: QuerySuccessResponse, unit: string | null): 
 
 function formatStep(step: AgentPlanStep): string {
   const args = step.arguments ?? {};
+  if (step.tool === 'derive') {
+    const signs: Record<string, string> = { add: '+', subtract: '−', multiply: '×', divide: '÷' };
+    const note = args.operator === 'divide' ? '（除数为零时留空）' : '';
+    return `${args.name} = ${args.left} ${signs[String(args.operator)]} ${args.right}${note}`;
+  }
   if (step.tool === 'sum_product') {
     const groups = textList(args.group_by);
     return `逐行相乘后求和（${args.left} × ${args.right}${groups.length ? '，按 ' + groups[0] + ' 分组' : ''}）`;

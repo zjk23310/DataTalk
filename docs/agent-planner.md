@@ -8,6 +8,8 @@
 
 ## 通用工具及数据流
 
+筛选后可加入一次 `derive`，再接明细或普通聚合、排序和数量限制，仍最多五步。比如先生成 `{"tool":"derive","arguments":{"name":"毛利","operator":"subtract","left":"收入","right":"成本"}}`，再按门店汇总毛利。支持两个不同数值列的 add、subtract、multiply、divide。临时列只在本次查询中有效，不覆盖原列。空输入和除零产生 NULL，除法使用 DuckDB 浮点结果。聚合忽略空值，逐行比值的平均与合计之比含义不同。用户核对公式、原始单位和范围后选择 confirm 或 cancel，旧 sum_product 仍可重放。
+
 同一套能力可用于销售、时间等表。每个计划从 `select`、`aggregate`、`sum_product` 和 `multi_aggregate` 中选择一种结果。
 
 - 明细：筛选 → 选择字段 → 可选排序 → 可选限制数量；不能使用 `calculate_duration` 或 `aggregate`。
