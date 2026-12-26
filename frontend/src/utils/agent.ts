@@ -80,6 +80,13 @@ export function answerSummary(data: QuerySuccessResponse, unit: string | null): 
 function formatStep(step: AgentPlanStep): string {
   const args = step.arguments ?? {};
   if (step.tool === 'derive') {
+    if ('field' in args) {
+      const parts: Record<string, string> = {
+        year: '年份', month: '年月', weekday: '星期（周一为 1）', weekday_type: '周一至周五或周末', hour: '小时',
+      };
+      const source = args.field === 'duration_date' ? '时长归属日期' : args.field;
+      return `${args.name} = 从「${source}」提取${parts[String(args.operator)]}`;
+    }
     const signs: Record<string, string> = { add: '+', subtract: '−', multiply: '×', divide: '÷' };
     const note = args.operator === 'divide' ? '（除数为零时留空）' : '';
     return `${args.name} = ${args.left} ${signs[String(args.operator)]} ${args.right}${note}`;

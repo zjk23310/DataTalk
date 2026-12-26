@@ -65,3 +65,37 @@ def test_reject_unconfirmed_and_unused(items):
         execute_plan(items, {**plan(calc(), step("select", fields=["amount"])), "confirmed": {}})
     with pytest.raises(DataError, match="临时列"):
         execute_plan(items, plan(calc(), step("select", fields=["qty"])))
+
+
+@pytest.mark.parametrize("op,expected", [
+    ("year", [2024, 2025]), ("month", ["2024-12", "2025-01"]), ("weekday", [7, 1]),
+    ("weekday_type", ["周末", "周一至周五"]), ("hour", [23, 0]),
+])
+def test_local_calendar(op, expected):
+    fid = upload_csv("dates.csv", b"stamp,n\n2024-12-29 23:59:59,1\n2025-01-06 00:00:00,2\n")["file_id"]
+    result = execute_plan(fid, plan(step("derive", name="part", field="stamp", operator=op),
+                                    step("select", fields=["n", "part"]), step("sort", field="n", direction="asc")))
+    assert result["rows"] == [[1, expected[0]], [2, expected[1]]]
+
+
+@pytest.mark.parametrize("bad", ["2024-01-02", "2024-02-30 04:45", "2024-02-01 04:45Z", ""])
+def test_hour_requires_valid_local_clock(bad):
+    fid = upload_csv("dates.csv", f"stamp,n\n2024-02-01 05:00,1\n{bad},2\n".encode())["file_id"]
+    with pytest.raises(DataError, match="1 条"):
+        execute_plan(fid, plan(step("derive", name="part", field="stamp", operator="hour"),
+                               step("select", fields=["n", "part"])))
+
+
+@pytest.mark.parametrize("cross,overlap,expected", [
+    ("split", "union", {"周一至周五": 30, "周末": 60}),
+    ("split", "separate", {"周一至周五": 30, "周末": 75}),
+    ("start_day", "separate", {"周一至周五": 60, "周末": 45}),
+])
+def test_calendar_after_duration(cross, overlap, expected):
+    fid = upload_csv("time.csv", (b"start,end\n2025-01-03 23:30,2025-01-04 00:30\n"
+                                  b"2025-01-04 00:15,2025-01-04 01:00\n"))["file_id"]
+    p = plan(step("calculate_duration", start="start", end="end"),
+             step("derive", name="part", field="duration_date", operator="weekday_type"),
+             step("aggregate", measure="duration_seconds", operation="sum", group_by=["part"], measure_kind="duration"))
+    p["confirmed"].update(timezone="Asia/Shanghai", cross_day=cross, overlap=overlap, unit="minutes")
+    assert dict(execute_plan(fid, p)["rows"]) == expected

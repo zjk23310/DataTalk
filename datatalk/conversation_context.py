@@ -143,7 +143,9 @@ def _history_fields(context: dict) -> set[str]:
         args = step.get("arguments") or {}
         if step.get("tool") == "filter" and isinstance(args.get("field"), str):
             fields.add(args["field"])
-        if step.get("tool") in ("sum_product", "derive"):
+        if step.get("tool") == "derive" and "field" in args:
+            fields.add(args["field"])
+        elif step.get("tool") in ("sum_product", "derive"):
             fields.update((args["left"], args["right"]))
         if step.get("tool") == "multi_aggregate":
             fields.update(m["measure"] for m in args["metrics"])
@@ -573,11 +575,13 @@ def compatible_with_schema(context: dict, schema) -> bool:
         elif tool == "calculate_duration":
             if args.get("start") not in types or args.get("end") not in types:
                 return False
+            types.update(duration_seconds="DECIMAL", duration_date="DATE")
             produced.update(("duration_seconds", "duration_date"))
         elif tool == "derive":
-            if args.get("left") not in types or args.get("right") not in types:
+            inputs = ("field",) if "field" in args else ("left", "right")
+            if any(args.get(key) not in types for key in inputs):
                 return False
-            types[args["name"]] = "DECIMAL"
+            types[args["name"]] = "DERIVED"  # validate_plan checks the concrete type.
         elif tool == "sum_product":
             if any(c not in types for c in [args.get("left"), args.get("right"), *args.get("group_by", [])]):
                 return False

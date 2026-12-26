@@ -8,6 +8,8 @@
 
 ## 通用工具及数据流
 
+日期派生示例为 `{"tool":"derive","arguments":{"name":"日期类型","field":"开始时间","operator":"weekday_type"}}`。year 为年份，month 为 YYYY-MM，weekday 从周一 1 到周日 7，weekday_type 区分周一至周五和周末，不含节假日调休，hour 为 0 至 23。按本地日历提取，原始日期为空、无效、带时区或缺少所需小时信息时提示修正。起止时长分析先做 calculate_duration，再从 duration_date 派生，按已确认的跨天和重叠规则统计。时长仍沿用原有无效行报告。
+
 筛选后可加入一次 `derive`，再接明细或普通聚合、排序和数量限制，仍最多五步。比如先生成 `{"tool":"derive","arguments":{"name":"毛利","operator":"subtract","left":"收入","right":"成本"}}`，再按门店汇总毛利。支持两个不同数值列的 add、subtract、multiply、divide。临时列只在本次查询中有效，不覆盖原列。空输入和除零产生 NULL，除法使用 DuckDB 浮点结果。聚合忽略空值，逐行比值的平均与合计之比含义不同。用户核对公式、原始单位和范围后选择 confirm 或 cancel，旧 sum_product 仍可重放。
 
 同一套能力可用于销售、时间等表。每个计划从 `select`、`aggregate`、`sum_product` 和 `multi_aggregate` 中选择一种结果。

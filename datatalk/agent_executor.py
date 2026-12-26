@@ -211,9 +211,31 @@ def _arithmetic_sql(args, schema):
     return f'{left} {ARITHMETIC[args["operator"]]} {right}'
 
 
-def _derived_source(args, schema, filters):
-    expression = _arithmetic_sql(args, schema)
+def _date_sql(op, timestamp):
+    if op == "month":
+        return f"STRFTIME({timestamp}, '%Y-%m')"
+    if op == "weekday_type":
+        return f"CASE WHEN EXTRACT(ISODOW FROM {timestamp}) <= 5 THEN '周一至周五' ELSE '周末' END"
+    part = {"year": "YEAR", "weekday": "ISODOW", "hour": "HOUR"}[op]
+    return f"EXTRACT({part} FROM {timestamp})"
+
+
+def _derived_source(file_id, args, schema, filters):
     where = _where_sql(_filter_clauses(filters))
+    if "field" in args:
+        field = args["field"]
+        dtype = next(c.type.upper() for c in schema.columns if c.name == field)
+        ts = _local_timestamp(field, dtype in ("VARCHAR", "STRING"))
+        invalid = f"({ts}) IS NULL"
+        if args["operator"] == "hour" and dtype != "TIMESTAMP":
+            invalid += f" OR NOT REGEXP_MATCHES({_identifier(field)}, '[Tt ][0-9]{{2}}:')"
+        check = f'SELECT COUNT(*) FILTER (WHERE {invalid}) FROM "sales"{where}'
+        count = execute_query(file_id, check)["rows"][0][0]
+        if count:
+            raise DataError("NOT_ANALYZABLE", f"有 {count} 条日期为空、格式无效或缺少必要时间。请使用不含时区的本地日期时间。")
+        expression = _date_sql(args["operator"], ts)
+    else:
+        expression = _arithmetic_sql(args, schema)
     return f'(SELECT *, {expression} AS {_identifier(args["name"])} FROM "sales"{where}) AS derived'
 
 
@@ -337,7 +359,7 @@ def _skipped_message(offset: int, invalid: int, negative: int) -> str:
     return "已跳过 " + "、".join(parts) + "。"
 
 
-def _build_duration_sql(filters, duration, aggregate, sort, limit, schema, confirmed):
+def _build_duration_sql(filters, duration, aggregate, sort, limit, schema, confirmed, derived=None):
     names = _internal_names(schema)
     q = _identifier
     start_col, end_col = duration["start"], duration["end"]
@@ -412,6 +434,10 @@ def _build_duration_sql(filters, duration, aggregate, sort, limit, schema, confi
         )
 
     base_cte = "intervals"
+    if derived:
+        expression = _date_sql(derived["operator"], q("duration_date"))
+        ctes.append(f'calendar AS (SELECT *, {expression} AS {q(derived["name"])} FROM intervals)')
+        base_cte = "calendar"
     if confirmed["overlap"] == "union":
         group_sql = ", ".join(q(name) for name in group_cols)
         partition = f"PARTITION BY {group_sql} " if group_sql else ""
@@ -419,7 +445,7 @@ def _build_duration_sql(filters, duration, aggregate, sort, limit, schema, confi
             "ordered AS (SELECT *, "
             f"MAX({seg_end_abs}) OVER ({partition}ORDER BY {seg_start_abs}, {seg_end_abs} "
             f"ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS {q(names['prev_end'])} "
-            "FROM intervals)"
+            f"FROM {base_cte})"
         )
         ctes.append(
             "marked AS (SELECT *, "
@@ -515,7 +541,8 @@ def execute_plan(file_id: str, plan: dict, *, question: str | None = None) -> di
         confirmed = dict(confirmed or {})
         if confirmed.pop("derive", None) != "confirm":
             raise DataError("INVALID_ARGUMENT", "请先确认临时字段的计算口径。")
-        source = _derived_source(derived, schema, filters)
+        if duration is None:
+            source = _derived_source(file_id, derived, schema, filters)
     if select_fields is not None:
         if duration is not None or aggregate is not None:
             raise DataError("INVALID_ARGUMENT", "明细查询不能与聚合或计算时长步骤组合。")
@@ -556,7 +583,7 @@ def execute_plan(file_id: str, plan: dict, *, question: str | None = None) -> di
         raise DataError("NOT_SUPPORTED", "暂不支持按 duration_seconds 分组。")
 
     sql, diagnostics_sql = _build_duration_sql(
-        filters, duration, aggregate, sort, limit, schema, confirmed,
+        filters, duration, aggregate, sort, limit, schema, confirmed, derived,
     )
     result = execute_query(file_id, sql)
     diagnostics = execute_query(file_id, diagnostics_sql)
