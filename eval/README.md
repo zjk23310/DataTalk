@@ -145,17 +145,19 @@ python eval/run_eval.py --suite time-interval --base-url http://127.0.0.1:8000
 
 ## 方案比较实验（直接生成 SQL 与提供字段信息后生成 SQL）
 
-对应 `docs/evaluation.md` 的 PoC 对比项，流程如下：
+对应 `docs/evaluation.md` 的 PoC 对比项，2026-12-26 已在冻结代码基线上完成：
 
-1. 关闭字段信息注入，开关由 A 提供，建议用环境变量 `DATATALK_SCHEMA_IN_PROMPT=0`；
-2. 运行 `python eval/run_eval.py --base-url ...`，把结果文件重命名标注组别，例如 `...-A-bare.json`；
-3. 打开开关后重跑，得到 `...-B-schema.json`；
-4. 用同一批 31 题对比正确数、错误类型分布（字段错、聚合错、时间条件错、拒答错）与耗时。
+1. A 组通过临时实验服务移除发往模型的 `columns` 字段元信息，不修改冻结代码；
+2. B 组使用正常服务，向模型提供表名和字段信息；
+3. 两组使用同一批 31 题、同一模型、同一数据和后端校验链路；
+4. 详细方法、错误分类和选择理由见 [全量评测与 PoC 报告](../docs/D-M2-poc-report.md)。
 
 | 组别 | 正确数 | 主要错误类型 | 中位耗时 |
 | --- | --- | --- | --- |
-| A 仅问题 | 待填 | 待填 | 待填 |
-| B 问题与字段信息 | 待填 | 待填 | 待填 |
+| A 仅问题 | 9/31 | `TIMEOUT` 12、`NO_SUCH_FIELD` 9、`OUT_OF_SCOPE` 1 | 19998 ms |
+| B 问题与字段信息 | 27/31 | `TIMEOUT` 3、月份键格式不一致 1 | 7654 ms |
+
+A 组结果见 `eval/results/20261226-2228-questions-RUN.json`，B 组结果见 `eval/results/20261226-2129-questions-RUN.json`。
 
 ## 维护规则
 

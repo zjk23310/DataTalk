@@ -1,0 +1,193 @@
+{
+  "time": "2026-12-26 22:13:47",
+  "mode": "http",
+  "suite": "time-interval",
+  "api": "agent",
+  "commit": "ee46034",
+  "base_url": "http://127.0.0.1:8000",
+  "data_sha1": "0db47717affe",
+  "model": "deepseek-v4-pro",
+  "python": "3.11.9",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "total": 10,
+  "results": [
+    {
+      "id": "TI01",
+      "question": "各应用的使用时长合计（分钟，跨天按自然日拆分，重叠分别累计）是多少？",
+      "expected": "浏览器:210|编辑器:120|通讯:40",
+      "expected_type": "pairs",
+      "ok": true,
+      "note": "全部键值匹配",
+      "judged_by": "value",
+      "ms": 16305,
+      "status": "success",
+      "code": "",
+      "sql": "WITH \"filtered\" AS (SELECT \"应用\", CASE WHEN REGEXP_MATCHES(CAST(\"开始时间\" AS TEXT), '^\\s*[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\\.[0-9]+)?)?)?\\s*$') THEN TRY_CAST(\"开始时间\" AS TIMESTAMP) ELSE NULL END AS \"__dt_start_ts\", CASE WHEN REGEXP_MATCHES(CAST(\"结束时间\" AS TEXT), '^\\s*[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\\.[0-9]+)?)?)?\\s*$') THEN TRY_CAST(\"结束时间\" AS TIMESTAMP) ELSE NULL END AS \"__dt_end_ts\", (COALESCE(REGEXP_MATCHES(CAST(\"开始时间\" AS TEXT), '^\\s*[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}(?:[Tt ][0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2}(?:\\.[0-9]+)?)?)?\\s*(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2}){0,2}|[A-Za-z_]+(?:/[A-Za-z0-9_+.-]+)*)\\s*$'), FALSE) OR COALESCE(REGEXP_MATCHES(CAST(\"结束时间\" AS TEXT), '^\\s*[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}(?:[Tt ][0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2}(?:\\.[0-9]+)?)?)?\\s*(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2}){0,2}|[A-Za-z_]+(?:/[A-Za-z0-9_+.-]+)*)\\s*$'), FALSE)) AS \"__dt_offset\" FROM \"sales\"), \"valid\" AS (SELECT *, (\"__dt_start_ts\" AT TIME ZONE 'Asia/Shanghai') AS \"__dt_start_abs\", (\"__dt_end_ts\" AT TIME ZONE 'Asia/Shanghai') AS \"__dt_end_abs\" FROM \"filtered\" WHERE NOT \"__dt_offset\" AND NOT \"__dt_start_ts\" IS NULL AND NOT \"__dt_end_ts\" IS NULL AND \"__dt_end_ts\" >= \"__dt_start_ts\"), \"expanded\" AS (SELECT *, UNNEST(RANGE(0, DATE_DIFF('DAY', CAST(\"__dt_start_ts\" AS DATE), CAST(\"__dt_end_ts\" AS DATE)) + 1)) AS \"__dt_i\" FROM \"valid\"), \"day_bounds\" AS (SELECT *, CAST(CAST(\"__dt_start_ts\" AS DATE) + CAST(\"__dt_i\" AS INT) AS TIMESTAMP) AS \"__dt_day_start\", CAST(CAST(\"__dt_start_ts\" AS DATE) + CAST(\"__dt_i\" AS INT) + 1 AS TIMESTAMP) AS \"__dt_next_day\" FROM \"expanded\"), \"segments\" AS (SELECT *, GREATEST(\"__dt_start_ts\", \"__dt_day_start\") AS \"__dt_seg_start\", LEAST(\"__dt_end_ts\", \"__dt_next_day\") AS \"__dt_seg_end\" FROM \"day_bounds\"), \"intervals\" AS (SELECT *, CAST(\"__dt_seg_start\" AS DATE) AS \"duration_date\", (\"__dt_seg_start\" AT TIME ZONE 'Asia/Shanghai') AS \"__dt_seg_start_abs\", (\"__dt_seg_end\" AT TIME ZONE 'Asia/Shanghai') AS \"__dt_seg_end_abs\", EPOCH(\"__dt_seg_end\" AT TIME ZONE 'Asia/Shanghai') - EPOCH(\"__dt_seg_start\" AT TIME ZONE 'Asia/Shanghai') AS \"duration_seconds\" FROM \"segments\" WHERE \"__dt_seg_end\" > \"__dt_seg_start\" OR \"__dt_start_ts\" = \"__dt_end_ts\") SELECT \"应用\", (SUM(\"duration_seconds\") / 60.0) AS \"value\" FROM \"intervals\" GROUP BY \"应用\"",
+      "clarifications": [
+        "timezone",
+        "cross_day",
+        "overlap",
+        "unit"
+      ]
+    },
+    {
+      "id": "TI02",
+      "question": "各应用的使用时长合计（分钟，跨天按自然日拆分，重叠区间合并统计）是多少？",
+      "expected": "浏览器:180|编辑器:120|通讯:30",
+      "expected_type": "pairs",
+      "ok": false,
+      "note": "澄清项不符：期望 ['timezone', 'cross_day', 'overlap', 'unit']，实际 无",
+      "judged_by": "agent",
+      "ms": 30293,
+      "status": "error",
+      "code": "TIMEOUT",
+      "sql": "",
+      "clarifications": []
+    },
+    {
+      "id": "TI03",
+      "question": "按日期统计使用时长合计（分钟，跨天按自然日拆分，重叠分别累计）是多少？",
+      "expected": "2026-12-01:280|2026-12-02:90",
+      "expected_type": "pairs",
+      "ok": true,
+      "note": "全部键值匹配",
+      "judged_by": "value",
+      "ms": 6308,
+      "status": "success",
+      "code": "",
+      "sql": "WITH \"filtered\" AS (SELECT CASE WHEN REGEXP_MATCHES(CAST(\"开始时间\" AS TEXT), '^\\s*[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\\.[0-9]+)?)?)?\\s*$') THEN TRY_CAST(\"开始时间\" AS TIMESTAMP) ELSE NULL END AS \"__dt_start_ts\", CASE WHEN REGEXP_MATCHES(CAST(\"结束时间\" AS TEXT), '^\\s*[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\\.[0-9]+)?)?)?\\s*$') THEN TRY_CAST(\"结束时间\" AS TIMESTAMP) ELSE NULL END AS \"__dt_end_ts\", (COALESCE(REGEXP_MATCHES(CAST(\"开始时间\" AS TEXT), '^\\s*[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}(?:[Tt ][0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2}(?:\\.[0-9]+)?)?)?\\s*(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2}){0,2}|[A-Za-z_]+(?:/[A-Za-z0-9_+.-]+)*)\\s*$'), FALSE) OR COALESCE(REGEXP_MATCHES(CAST(\"结束时间\" AS TEXT), '^\\s*[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}(?:[Tt ][0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2}(?:\\.[0-9]+)?)?)?\\s*(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2}){0,2}|[A-Za-z_]+(?:/[A-Za-z0-9_+.-]+)*)\\s*$'), FALSE)) AS \"__dt_offset\" FROM \"sales\"), \"valid\" AS (SELECT *, (\"__dt_start_ts\" AT TIME ZONE 'Asia/Shanghai') AS \"__dt_start_abs\", (\"__dt_end_ts\" AT TIME ZONE 'Asia/Shanghai') AS \"__dt_end_abs\" FROM \"filtered\" WHERE NOT \"__dt_offset\" AND NOT \"__dt_start_ts\" IS NULL AND NOT \"__dt_end_ts\" IS NULL AND \"__dt_end_ts\" >= \"__dt_start_ts\"), \"expanded\" AS (SELECT *, UNNEST(RANGE(0, DATE_DIFF('DAY', CAST(\"__dt_start_ts\" AS DATE), CAST(\"__dt_end_ts\" AS DATE)) + 1)) AS \"__dt_i\" FROM \"valid\"), \"day_bounds\" AS (SELECT *, CAST(CAST(\"__dt_start_ts\" AS DATE) + CAST(\"__dt_i\" AS INT) AS TIMESTAMP) AS \"__dt_day_start\", CAST(CAST(\"__dt_start_ts\" AS DATE) + CAST(\"__dt_i\" AS INT) + 1 AS TIMESTAMP) AS \"__dt_next_day\" FROM \"expanded\"), \"segments\" AS (SELECT *, GREATEST(\"__dt_start_ts\", \"__dt_day_start\") AS \"__dt_seg_start\", LEAST(\"__dt_end_ts\", \"__dt_next_day\") AS \"__dt_seg_end\" FROM \"day_bounds\"), \"intervals\" AS (SELECT *, CAST(\"__dt_seg_start\" AS DATE) AS \"duration_date\", (\"__dt_seg_start\" AT TIME ZONE 'Asia/Shanghai') AS \"__dt_seg_start_abs\", (\"__dt_seg_end\" AT TIME ZONE 'Asia/Shanghai') AS \"__dt_seg_end_abs\", EPOCH(\"__dt_seg_end\" AT TIME ZONE 'Asia/Shanghai') - EPOCH(\"__dt_seg_start\" AT TIME ZONE 'Asia/Shanghai') AS \"duration_seconds\" FROM \"segments\" WHERE \"__dt_seg_end\" > \"__dt_seg_start\" OR \"__dt_start_ts\" = \"__dt_end_ts\") SELECT \"duration_date\", (SUM(\"duration_seconds\") / 60.0) AS \"value\" FROM \"intervals\" GROUP BY \"duration_date\"",
+      "clarifications": [
+        "timezone",
+        "cross_day",
+        "overlap",
+        "unit"
+      ]
+    },
+    {
+      "id": "TI04",
+      "question": "按日期统计使用时长合计（分钟，跨天按开始日期归属，重叠分别累计）是多少？",
+      "expected": "2026-12-01:310|2026-12-02:60",
+      "expected_type": "pairs",
+      "ok": true,
+      "note": "全部键值匹配",
+      "judged_by": "value",
+      "ms": 28533,
+      "status": "success",
+      "code": "",
+      "sql": "WITH \"filtered\" AS (SELECT CASE WHEN REGEXP_MATCHES(CAST(\"开始时间\" AS TEXT), '^\\s*[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\\.[0-9]+)?)?)?\\s*$') THEN TRY_CAST(\"开始时间\" AS TIMESTAMP) ELSE NULL END AS \"__dt_start_ts\", CASE WHEN REGEXP_MATCHES(CAST(\"结束时间\" AS TEXT), '^\\s*[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\\.[0-9]+)?)?)?\\s*$') THEN TRY_CAST(\"结束时间\" AS TIMESTAMP) ELSE NULL END AS \"__dt_end_ts\", (COALESCE(REGEXP_MATCHES(CAST(\"开始时间\" AS TEXT), '^\\s*[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}(?:[Tt ][0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2}(?:\\.[0-9]+)?)?)?\\s*(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2}){0,2}|[A-Za-z_]+(?:/[A-Za-z0-9_+.-]+)*)\\s*$'), FALSE) OR COALESCE(REGEXP_MATCHES(CAST(\"结束时间\" AS TEXT), '^\\s*[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}(?:[Tt ][0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2}(?:\\.[0-9]+)?)?)?\\s*(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2}){0,2}|[A-Za-z_]+(?:/[A-Za-z0-9_+.-]+)*)\\s*$'), FALSE)) AS \"__dt_offset\" FROM \"sales\"), \"valid\" AS (SELECT *, (\"__dt_start_ts\" AT TIME ZONE 'Asia/Shanghai') AS \"__dt_start_abs\", (\"__dt_end_ts\" AT TIME ZONE 'Asia/Shanghai') AS \"__dt_end_abs\" FROM \"filtered\" WHERE NOT \"__dt_offset\" AND NOT \"__dt_start_ts\" IS NULL AND NOT \"__dt_end_ts\" IS NULL AND \"__dt_end_ts\" >= \"__dt_start_ts\"), \"intervals\" AS (SELECT *, CAST(\"__dt_start_ts\" AS DATE) AS \"duration_date\", \"__dt_start_abs\" AS \"__dt_seg_start_abs\", \"__dt_end_abs\" AS \"__dt_seg_end_abs\", EPOCH(\"__dt_end_abs\") - EPOCH(\"__dt_start_abs\") AS \"duration_seconds\" FROM \"valid\") SELECT \"duration_date\", (SUM(\"duration_seconds\") / 60.0) AS \"value\" FROM \"intervals\" GROUP BY \"duration_date\"",
+      "clarifications": [
+        "timezone",
+        "cross_day",
+        "overlap",
+        "unit"
+      ]
+    },
+    {
+      "id": "TI05",
+      "question": "各活动的使用时长合计（分钟，跨天按自然日拆分，重叠分别累计）是多少？",
+      "expected": "查资料:210|写代码:60|调试:60|沟通:40",
+      "expected_type": "pairs",
+      "ok": false,
+      "note": "澄清项不符：期望 ['timezone', 'cross_day', 'overlap', 'unit']，实际 无",
+      "judged_by": "agent",
+      "ms": 30275,
+      "status": "error",
+      "code": "TIMEOUT",
+      "sql": "",
+      "clarifications": []
+    },
+    {
+      "id": "TI06",
+      "question": "浏览器在各日期的使用时长合计（分钟，跨天按自然日拆分，重叠分别累计）是多少？",
+      "expected": "2026-12-01:180|2026-12-02:30",
+      "expected_type": "pairs",
+      "ok": true,
+      "note": "全部键值匹配",
+      "judged_by": "value",
+      "ms": 21164,
+      "status": "success",
+      "code": "",
+      "sql": "WITH \"filtered\" AS (SELECT CASE WHEN REGEXP_MATCHES(CAST(\"开始时间\" AS TEXT), '^\\s*[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\\.[0-9]+)?)?)?\\s*$') THEN TRY_CAST(\"开始时间\" AS TIMESTAMP) ELSE NULL END AS \"__dt_start_ts\", CASE WHEN REGEXP_MATCHES(CAST(\"结束时间\" AS TEXT), '^\\s*[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\\.[0-9]+)?)?)?\\s*$') THEN TRY_CAST(\"结束时间\" AS TIMESTAMP) ELSE NULL END AS \"__dt_end_ts\", (COALESCE(REGEXP_MATCHES(CAST(\"开始时间\" AS TEXT), '^\\s*[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}(?:[Tt ][0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2}(?:\\.[0-9]+)?)?)?\\s*(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2}){0,2}|[A-Za-z_]+(?:/[A-Za-z0-9_+.-]+)*)\\s*$'), FALSE) OR COALESCE(REGEXP_MATCHES(CAST(\"结束时间\" AS TEXT), '^\\s*[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}(?:[Tt ][0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2}(?:\\.[0-9]+)?)?)?\\s*(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2}){0,2}|[A-Za-z_]+(?:/[A-Za-z0-9_+.-]+)*)\\s*$'), FALSE)) AS \"__dt_offset\" FROM \"sales\" WHERE \"应用\" = '浏览器'), \"valid\" AS (SELECT *, (\"__dt_start_ts\" AT TIME ZONE 'Asia/Shanghai') AS \"__dt_start_abs\", (\"__dt_end_ts\" AT TIME ZONE 'Asia/Shanghai') AS \"__dt_end_abs\" FROM \"filtered\" WHERE NOT \"__dt_offset\" AND NOT \"__dt_start_ts\" IS NULL AND NOT \"__dt_end_ts\" IS NULL AND \"__dt_end_ts\" >= \"__dt_start_ts\"), \"expanded\" AS (SELECT *, UNNEST(RANGE(0, DATE_DIFF('DAY', CAST(\"__dt_start_ts\" AS DATE), CAST(\"__dt_end_ts\" AS DATE)) + 1)) AS \"__dt_i\" FROM \"valid\"), \"day_bounds\" AS (SELECT *, CAST(CAST(\"__dt_start_ts\" AS DATE) + CAST(\"__dt_i\" AS INT) AS TIMESTAMP) AS \"__dt_day_start\", CAST(CAST(\"__dt_start_ts\" AS DATE) + CAST(\"__dt_i\" AS INT) + 1 AS TIMESTAMP) AS \"__dt_next_day\" FROM \"expanded\"), \"segments\" AS (SELECT *, GREATEST(\"__dt_start_ts\", \"__dt_day_start\") AS \"__dt_seg_start\", LEAST(\"__dt_end_ts\", \"__dt_next_day\") AS \"__dt_seg_end\" FROM \"day_bounds\"), \"intervals\" AS (SELECT *, CAST(\"__dt_seg_start\" AS DATE) AS \"duration_date\", (\"__dt_seg_start\" AT TIME ZONE 'Asia/Shanghai') AS \"__dt_seg_start_abs\", (\"__dt_seg_end\" AT TIME ZONE 'Asia/Shanghai') AS \"__dt_seg_end_abs\", EPOCH(\"__dt_seg_end\" AT TIME ZONE 'Asia/Shanghai') - EPOCH(\"__dt_seg_start\" AT TIME ZONE 'Asia/Shanghai') AS \"duration_seconds\" FROM \"segments\" WHERE \"__dt_seg_end\" > \"__dt_seg_start\" OR \"__dt_start_ts\" = \"__dt_end_ts\") SELECT \"duration_date\", (SUM(\"duration_seconds\") / 60.0) AS \"value\" FROM \"intervals\" GROUP BY \"duration_date\"",
+      "clarifications": [
+        "timezone",
+        "cross_day",
+        "overlap",
+        "unit"
+      ]
+    },
+    {
+      "id": "TI07",
+      "question": "浏览器在各日期的使用时长合计（分钟，跨天按自然日拆分，重叠区间合并统计）是多少？",
+      "expected": "2026-12-01:150|2026-12-02:30",
+      "expected_type": "pairs",
+      "ok": false,
+      "note": "澄清项不符：期望 ['timezone', 'cross_day', 'overlap', 'unit']，实际 无",
+      "judged_by": "agent",
+      "ms": 18098,
+      "status": "error",
+      "code": "NOT_ANALYZABLE",
+      "sql": "",
+      "clarifications": []
+    },
+    {
+      "id": "TI08",
+      "question": "浏览器在各日期的使用时长合计（分钟，跨天按开始日期归属，重叠分别累计）是多少？",
+      "expected": "2026-12-01:210",
+      "expected_type": "pairs",
+      "ok": true,
+      "note": "全部键值匹配",
+      "judged_by": "value",
+      "ms": 21925,
+      "status": "success",
+      "code": "",
+      "sql": "WITH \"filtered\" AS (SELECT CASE WHEN REGEXP_MATCHES(CAST(\"开始时间\" AS TEXT), '^\\s*[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\\.[0-9]+)?)?)?\\s*$') THEN TRY_CAST(\"开始时间\" AS TIMESTAMP) ELSE NULL END AS \"__dt_start_ts\", CASE WHEN REGEXP_MATCHES(CAST(\"结束时间\" AS TEXT), '^\\s*[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\\.[0-9]+)?)?)?\\s*$') THEN TRY_CAST(\"结束时间\" AS TIMESTAMP) ELSE NULL END AS \"__dt_end_ts\", (COALESCE(REGEXP_MATCHES(CAST(\"开始时间\" AS TEXT), '^\\s*[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}(?:[Tt ][0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2}(?:\\.[0-9]+)?)?)?\\s*(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2}){0,2}|[A-Za-z_]+(?:/[A-Za-z0-9_+.-]+)*)\\s*$'), FALSE) OR COALESCE(REGEXP_MATCHES(CAST(\"结束时间\" AS TEXT), '^\\s*[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}(?:[Tt ][0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2}(?:\\.[0-9]+)?)?)?\\s*(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2}){0,2}|[A-Za-z_]+(?:/[A-Za-z0-9_+.-]+)*)\\s*$'), FALSE)) AS \"__dt_offset\" FROM \"sales\" WHERE \"应用\" = '浏览器'), \"valid\" AS (SELECT *, (\"__dt_start_ts\" AT TIME ZONE 'Asia/Shanghai') AS \"__dt_start_abs\", (\"__dt_end_ts\" AT TIME ZONE 'Asia/Shanghai') AS \"__dt_end_abs\" FROM \"filtered\" WHERE NOT \"__dt_offset\" AND NOT \"__dt_start_ts\" IS NULL AND NOT \"__dt_end_ts\" IS NULL AND \"__dt_end_ts\" >= \"__dt_start_ts\"), \"intervals\" AS (SELECT *, CAST(\"__dt_start_ts\" AS DATE) AS \"duration_date\", \"__dt_start_abs\" AS \"__dt_seg_start_abs\", \"__dt_end_abs\" AS \"__dt_seg_end_abs\", EPOCH(\"__dt_end_abs\") - EPOCH(\"__dt_start_abs\") AS \"duration_seconds\" FROM \"valid\") SELECT \"duration_date\", (SUM(\"duration_seconds\") / 60.0) AS \"value\" FROM \"intervals\" GROUP BY \"duration_date\"",
+      "clarifications": [
+        "timezone",
+        "cross_day",
+        "overlap",
+        "unit"
+      ]
+    },
+    {
+      "id": "TI09",
+      "question": "浏览器的使用时长合计（小时，跨天按自然日拆分，重叠分别累计）是多少？",
+      "expected": "3.5",
+      "expected_type": "number",
+      "ok": true,
+      "note": "匹配 3.5",
+      "judged_by": "value",
+      "ms": 25879,
+      "status": "success",
+      "code": "",
+      "sql": "WITH \"filtered\" AS (SELECT CASE WHEN REGEXP_MATCHES(CAST(\"开始时间\" AS TEXT), '^\\s*[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\\.[0-9]+)?)?)?\\s*$') THEN TRY_CAST(\"开始时间\" AS TIMESTAMP) ELSE NULL END AS \"__dt_start_ts\", CASE WHEN REGEXP_MATCHES(CAST(\"结束时间\" AS TEXT), '^\\s*[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\\.[0-9]+)?)?)?\\s*$') THEN TRY_CAST(\"结束时间\" AS TIMESTAMP) ELSE NULL END AS \"__dt_end_ts\", (COALESCE(REGEXP_MATCHES(CAST(\"开始时间\" AS TEXT), '^\\s*[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}(?:[Tt ][0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2}(?:\\.[0-9]+)?)?)?\\s*(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2}){0,2}|[A-Za-z_]+(?:/[A-Za-z0-9_+.-]+)*)\\s*$'), FALSE) OR COALESCE(REGEXP_MATCHES(CAST(\"结束时间\" AS TEXT), '^\\s*[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}(?:[Tt ][0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2}(?:\\.[0-9]+)?)?)?\\s*(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2}){0,2}|[A-Za-z_]+(?:/[A-Za-z0-9_+.-]+)*)\\s*$'), FALSE)) AS \"__dt_offset\" FROM \"sales\" WHERE \"应用\" = '浏览器'), \"valid\" AS (SELECT *, (\"__dt_start_ts\" AT TIME ZONE 'UTC') AS \"__dt_start_abs\", (\"__dt_end_ts\" AT TIME ZONE 'UTC') AS \"__dt_end_abs\" FROM \"filtered\" WHERE NOT \"__dt_offset\" AND NOT \"__dt_start_ts\" IS NULL AND NOT \"__dt_end_ts\" IS NULL AND \"__dt_end_ts\" >= \"__dt_start_ts\"), \"expanded\" AS (SELECT *, UNNEST(RANGE(0, DATE_DIFF('DAY', CAST(\"__dt_start_ts\" AS DATE), CAST(\"__dt_end_ts\" AS DATE)) + 1)) AS \"__dt_i\" FROM \"valid\"), \"day_bounds\" AS (SELECT *, CAST(CAST(\"__dt_start_ts\" AS DATE) + CAST(\"__dt_i\" AS INT) AS TIMESTAMP) AS \"__dt_day_start\", CAST(CAST(\"__dt_start_ts\" AS DATE) + CAST(\"__dt_i\" AS INT) + 1 AS TIMESTAMP) AS \"__dt_next_day\" FROM \"expanded\"), \"segments\" AS (SELECT *, GREATEST(\"__dt_start_ts\", \"__dt_day_start\") AS \"__dt_seg_start\", LEAST(\"__dt_end_ts\", \"__dt_next_day\") AS \"__dt_seg_end\" FROM \"day_bounds\"), \"intervals\" AS (SELECT *, CAST(\"__dt_seg_start\" AS DATE) AS \"duration_date\", (\"__dt_seg_start\" AT TIME ZONE 'UTC') AS \"__dt_seg_start_abs\", (\"__dt_seg_end\" AT TIME ZONE 'UTC') AS \"__dt_seg_end_abs\", EPOCH(\"__dt_seg_end\" AT TIME ZONE 'UTC') - EPOCH(\"__dt_seg_start\" AT TIME ZONE 'UTC') AS \"duration_seconds\" FROM \"segments\" WHERE \"__dt_seg_end\" > \"__dt_seg_start\" OR \"__dt_start_ts\" = \"__dt_end_ts\") SELECT (SUM(\"duration_seconds\") / 3600.0) AS \"value\" FROM \"intervals\"",
+      "clarifications": [
+        "timezone",
+        "cross_day",
+        "overlap",
+        "unit"
+      ]
+    },
+    {
+      "id": "TI10",
+      "question": "浏览器的使用时长合计（秒，跨天按开始日期归属，重叠分别累计）是多少？",
+      "expected": "12600",
+      "expected_type": "number",
+      "ok": true,
+      "note": "匹配 12600.0",
+      "judged_by": "value",
+      "ms": 14368,
+      "status": "success",
+      "code": "",
+      "sql": "WITH \"filtered\" AS (SELECT CASE WHEN REGEXP_MATCHES(CAST(\"开始时间\" AS TEXT), '^\\s*[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\\.[0-9]+)?)?)?\\s*$') THEN TRY_CAST(\"开始时间\" AS TIMESTAMP) ELSE NULL END AS \"__dt_start_ts\", CASE WHEN REGEXP_MATCHES(CAST(\"结束时间\" AS TEXT), '^\\s*[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\\.[0-9]+)?)?)?\\s*$') THEN TRY_CAST(\"结束时间\" AS TIMESTAMP) ELSE NULL END AS \"__dt_end_ts\", (COALESCE(REGEXP_MATCHES(CAST(\"开始时间\" AS TEXT), '^\\s*[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}(?:[Tt ][0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2}(?:\\.[0-9]+)?)?)?\\s*(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2}){0,2}|[A-Za-z_]+(?:/[A-Za-z0-9_+.-]+)*)\\s*$'), FALSE) OR COALESCE(REGEXP_MATCHES(CAST(\"结束时间\" AS TEXT), '^\\s*[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}(?:[Tt ][0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2}(?:\\.[0-9]+)?)?)?\\s*(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2}){0,2}|[A-Za-z_]+(?:/[A-Za-z0-9_+.-]+)*)\\s*$'), FALSE)) AS \"__dt_offset\" FROM \"sales\" WHERE \"应用\" = '浏览器'), \"valid\" AS (SELECT *, (\"__dt_start_ts\" AT TIME ZONE 'Asia/Shanghai') AS \"__dt_start_abs\", (\"__dt_end_ts\" AT TIME ZONE 'Asia/Shanghai') AS \"__dt_end_abs\" FROM \"filtered\" WHERE NOT \"__dt_offset\" AND NOT \"__dt_start_ts\" IS NULL AND NOT \"__dt_end_ts\" IS NULL AND \"__dt_end_ts\" >= \"__dt_start_ts\"), \"intervals\" AS (SELECT *, CAST(\"__dt_start_ts\" AS DATE) AS \"duration_date\", \"__dt_start_abs\" AS \"__dt_seg_start_abs\", \"__dt_end_abs\" AS \"__dt_seg_end_abs\", EPOCH(\"__dt_end_abs\") - EPOCH(\"__dt_start_abs\") AS \"duration_seconds\" FROM \"valid\") SELECT SUM(\"duration_seconds\") AS \"value\" FROM \"intervals\"",
+      "clarifications": [
+        "timezone",
+        "cross_day",
+        "overlap",
+        "unit"
+      ]
+    }
+  ],
+  "passed": 7,
+  "accuracy": 0.7,
+  "refuse_by_keyword": 0
+}

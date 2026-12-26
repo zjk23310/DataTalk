@@ -1,0 +1,151 @@
+{
+  "time": "2026-12-26 22:12:09",
+  "mode": "http",
+  "suite": "time-duration",
+  "api": "agent",
+  "commit": "ee46034",
+  "base_url": "http://127.0.0.1:8000",
+  "data_sha1": "5cd9eaec1219",
+  "model": "deepseek-v4-pro",
+  "python": "3.11.9",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "total": 8,
+  "results": [
+    {
+      "id": "TD01",
+      "question": "各应用的使用时长合计（分钟）是多少？",
+      "expected": "浏览器:145|编辑器:180|通讯:45|空闲:180",
+      "expected_type": "pairs",
+      "ok": true,
+      "note": "全部键值匹配",
+      "judged_by": "value",
+      "ms": 8383,
+      "status": "success",
+      "code": "",
+      "sql": "SELECT \"应用\", (SUM(\"使用时长\") * 60.0 / 60.0) AS \"value\" FROM \"sales\" GROUP BY \"应用\"",
+      "clarifications": [
+        "input_unit",
+        "output_unit"
+      ]
+    },
+    {
+      "id": "TD02",
+      "question": "各活动的使用时长合计（分钟）是多少？",
+      "expected": "查资料:145|写代码:120|调试:60|沟通:45|整理代码:0|空闲:180",
+      "expected_type": "pairs",
+      "ok": true,
+      "note": "全部键值匹配",
+      "judged_by": "value",
+      "ms": 6703,
+      "status": "success",
+      "code": "",
+      "sql": "SELECT \"活动\", (SUM(\"使用时长\") * 60.0 / 60.0) AS \"value\" FROM \"sales\" GROUP BY \"活动\"",
+      "clarifications": [
+        "input_unit",
+        "output_unit"
+      ]
+    },
+    {
+      "id": "TD03",
+      "question": "2026-01-01 各应用的使用时长（分钟）是多少？",
+      "expected": "浏览器:120|编辑器:120",
+      "expected_type": "pairs",
+      "ok": true,
+      "note": "全部键值匹配",
+      "judged_by": "value",
+      "ms": 14845,
+      "status": "success",
+      "code": "",
+      "sql": "SELECT \"应用\", (SUM(\"使用时长\") * 60.0 / 60.0) AS \"value\" FROM \"sales\" WHERE \"日期\" = '2026-01-01' GROUP BY \"应用\"",
+      "clarifications": [
+        "input_unit",
+        "output_unit"
+      ]
+    },
+    {
+      "id": "TD04",
+      "question": "2026-01-02 各应用的使用时长（分钟）是多少？",
+      "expected": "编辑器:60|通讯:45",
+      "expected_type": "pairs",
+      "ok": true,
+      "note": "全部键值匹配",
+      "judged_by": "value",
+      "ms": 6632,
+      "status": "success",
+      "code": "",
+      "sql": "SELECT \"应用\", (SUM(\"使用时长\") * 60.0 / 60.0) AS \"value\" FROM \"sales\" WHERE \"日期\" = '2026-01-02' GROUP BY \"应用\"",
+      "clarifications": [
+        "input_unit",
+        "output_unit"
+      ]
+    },
+    {
+      "id": "TD05",
+      "question": "2026-01-03 各应用的使用时长（分钟）是多少？",
+      "expected": "浏览器:25|编辑器:0|空闲:180",
+      "expected_type": "pairs",
+      "ok": true,
+      "note": "全部键值匹配",
+      "judged_by": "value",
+      "ms": 5765,
+      "status": "success",
+      "code": "",
+      "sql": "SELECT \"应用\", (SUM(\"使用时长\") * 60.0 / 60.0) AS \"value\" FROM \"sales\" WHERE \"日期\" = '2026-01-03' GROUP BY \"应用\"",
+      "clarifications": [
+        "input_unit",
+        "output_unit"
+      ]
+    },
+    {
+      "id": "TD06",
+      "question": "编辑器使用时长合计（小时）是多少？",
+      "expected": "3.0",
+      "expected_type": "number",
+      "ok": true,
+      "note": "匹配 3.0",
+      "judged_by": "value",
+      "ms": 11722,
+      "status": "success",
+      "code": "",
+      "sql": "SELECT (SUM(\"使用时长\") * 60.0 / 3600.0) AS \"value\" FROM \"sales\" WHERE \"应用\" = '编辑器'",
+      "clarifications": [
+        "input_unit",
+        "output_unit"
+      ]
+    },
+    {
+      "id": "TD07",
+      "question": "2026-01-01 浏览器使用时长合计（秒）是多少？",
+      "expected": "7200",
+      "expected_type": "number",
+      "ok": false,
+      "note": "澄清项不符：期望 ['input_unit', 'output_unit']，实际 无",
+      "judged_by": "agent",
+      "ms": 30471,
+      "status": "error",
+      "code": "TIMEOUT",
+      "sql": "",
+      "clarifications": []
+    },
+    {
+      "id": "TD08",
+      "question": "空闲记录的使用时长合计（分钟）是多少？",
+      "expected": "180",
+      "expected_type": "number",
+      "ok": true,
+      "note": "匹配 180.0",
+      "judged_by": "value",
+      "ms": 12449,
+      "status": "success",
+      "code": "",
+      "sql": "SELECT (SUM(\"使用时长\") * 60.0 / 60.0) AS \"value\" FROM \"sales\" WHERE \"活动\" = '空闲'",
+      "clarifications": [
+        "input_unit",
+        "output_unit"
+      ]
+    }
+  ],
+  "passed": 7,
+  "accuracy": 0.875,
+  "refuse_by_keyword": 0
+}
