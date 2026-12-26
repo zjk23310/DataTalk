@@ -1,9 +1,11 @@
 from unittest.mock import patch
 
 import pytest
+from fastapi.testclient import TestClient
 
 from datatalk.agent_executor import execute_plan
 from datatalk.agent_planner import plan_analysis
+from datatalk.app import app
 from datatalk.data_service import get_schema, upload_csv
 from datatalk.errors import DataError
 
@@ -99,3 +101,19 @@ def test_calendar_after_duration(cross, overlap, expected):
              step("aggregate", measure="duration_seconds", operation="sum", group_by=["part"], measure_kind="duration"))
     p["confirmed"].update(timezone="Asia/Shanghai", cross_day=cross, overlap=overlap, unit="minutes")
     assert dict(execute_plan(fid, p)["rows"]) == expected
+
+
+def test_ordered_monthly_session_uses_calendar_plan_across_years():
+    proposal = plan(step("derive", name="年月", field="日期", operator="month"),
+                    step("aggregate", measure="金额", operation="sum", group_by=["年月"], measure_kind="other"),
+                    step("sort", field="年月", direction="asc"))
+    proposal.pop("confirmed")
+    data = "日期,金额\n2025-01-06,10\n2025-01-07,5\n2024-01-01,4\n".encode()
+    with TestClient(app) as client, patch("datatalk.agent_planner._request", return_value=proposal):
+        fid = client.post("/api/files", files={"file": ("items.csv", data)}).json()["file_id"]
+        sid = client.post("/api/sessions", json={"file_id": fid}).json()["session_id"]
+        url = f"/api/sessions/{sid}/questions"
+        first = client.post(url, json={"question": "按月份汇总金额，按年月升序排列。"}).json()
+        assert first["id"] == "derive"
+        result = client.post(url, json={"clarification_id": first["clarification_id"], "choice": "confirm"}).json()
+        assert result["rows"] == [["2024-01", 4], ["2025-01", 15]]

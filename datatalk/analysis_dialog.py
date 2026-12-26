@@ -41,7 +41,13 @@ def action_for(text: str, parent: dict | None) -> str | None:
         return "contribution"
     if _PERIOD.search(text) or (len(_MONTH.findall(text)) == 2 and "比" in text):
         return "comparison"
-    if _DRILL.search(text) or _MONTHLY.search(text) or _COMPOSITION.search(text):
+    if _DRILL.search(text) or _COMPOSITION.search(text):
+        return "drilldown"
+    if _MONTHLY.search(text):
+        # The drilldown API has no sort operation. An ordered aggregation
+        # can instead compose a calendar field, aggregate and sort.
+        if re.search(r"排序|升序|降序|从高到低|从低到高|从早到晚|从晚到早", text):
+            return None
         return "drilldown"
     previous = (parent or {}).get("analysis_action")
     if previous and previous != "overview":
