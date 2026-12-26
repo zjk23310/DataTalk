@@ -32,7 +32,7 @@ assert result["rows"] == [[1432]]
 
 1. 在提问路由用 get_schema(file_id) 取得字段信息，再传给 process_question。用户确认口径前保留原问题、文件 ID 和已选择的选项。仅把必要的字段元信息发给模型。
 2. 收到 sql_generated 后调用 execute_query(file_id, sql)。这是同步函数，异步路由可通过 run_in_threadpool 调用。成功字典中包含 status、columns、rows、sql、source 和 message。sql 是实际执行的规范化语句。请由提问路由补充已确认的口径和筛选条件。
-3. 异常统一为 datatalk.errors.DataError。只有 EXECUTION_ERROR 建议尝试一次修复，修复后的 SQL 仍经过同一入口。不要将驱动错误、原始数据或结果行发给模型。完整字段见 [接口约定](api-draft.md)。B 未提供允许前端直接提交 SQL 的 HTTP 路由。
+3. 异常统一为 datatalk.errors.DataError。SQL 执行失败后的单次自动修复已从后续需求中移除。不要将驱动错误、原始数据或结果行发给模型。完整字段见 [接口约定](api-draft.md)。B 未提供允许前端直接提交 SQL 的 HTTP 路由。
 
 ## 设计与边界
 

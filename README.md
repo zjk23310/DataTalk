@@ -134,7 +134,7 @@ python -m datatalk '哪个商品销量最高？'
 
 命令行使用固定样例结构；HTTP 接口使用上传文件解析得到的结构，表名为 `sales`。模型请求只发送问题、表名、字段名及类型和已确认口径，**不发送原始数据行**。问题和字段名本身也可能含敏感信息。
 
-HTTP 联调方式：安装 `requirements.txt` 后运行 `.venv\Scripts\python.exe -m uvicorn datatalk.app:app --host 127.0.0.1 --port 8000 --workers 1`，通过 `/docs` 上传文件，再调用 `/api/questions`。Agent 计划、连续澄清和执行流程通过 `POST /api/agent/questions` 提供，旧的 `/api/questions` 保持不变。具体请求、澄清选项和错误见 [接口草案](docs/api-draft.md)。旧的 `/api/questions` 与 `/api/agent/questions` 仍使用单进程内存状态，服务重启后需重新上传；历史会话接口 `/api/sessions` 会把原始数据文件和会话持久化，重启后可继续，见 [历史会话](docs/history-sessions.md)。生成的 SQL 经有限口径检查及 B 的安全检查后才会执行，仍须评估结果正确性；SQL 执行失败后的自动修复属于后续工作。真实模型复测见 [澄清口径复测](docs/clarification-retest.md)。
+HTTP 联调方式：安装 `requirements.txt` 后运行 `.venv\Scripts\python.exe -m uvicorn datatalk.app:app --host 127.0.0.1 --port 8000 --workers 1`，通过 `/docs` 上传文件，再调用 `/api/questions`。Agent 计划、连续澄清和执行流程通过 `POST /api/agent/questions` 提供，旧的 `/api/questions` 保持不变。具体请求、澄清选项和错误见 [接口草案](docs/api-draft.md)。旧的 `/api/questions` 与 `/api/agent/questions` 仍使用单进程内存状态，服务重启后需重新上传；历史会话接口 `/api/sessions` 会把原始数据文件和会话持久化，重启后可继续，见 [历史会话](docs/history-sessions.md)。生成的 SQL 经有限口径检查及 B 的安全检查后才会执行，仍须评估结果正确性；SQL 执行失败后的单次自动修复已从后续需求中移除。真实模型复测见 [澄清口径复测](docs/clarification-retest.md)。
 
 ## 历史会话（多文件，后端管理）
 
@@ -160,7 +160,7 @@ HTTP 联调方式：安装 `requirements.txt` 后运行 `.venv\Scripts\python.ex
 .venv\Scripts\python.exe -m pytest -q tests
 ```
 
-测试使用临时 `DATATALK_DATA_DIR`，覆盖历史会话重启恢复、连续澄清恢复、会话级上下文继承/修改/重置、历史与结果值引用、长会话、会话隔离、多文件关联/移除与重启恢复、单会话 100 MB 与 20 个数据表配额、任一文件缺失/内容变化、旧数据库迁移、多表比较确认和分别计算且不调用模型、指定数据表分析与主文件内部比较等场景，不会在仓库中生成 SQLite 数据库或上传文件。
+测试使用临时 `DATATALK_DATA_DIR`，覆盖历史会话重启恢复、连续澄清恢复、会话级上下文继承/修改/重置、历史与结果值引用、长会话、会话隔离、多文件关联/移除与重启恢复、任一文件缺失/内容变化、旧数据库迁移、多表比较确认和分别计算且不调用模型、指定数据表分析与主文件内部比较等场景，不会在仓库中生成 SQLite 数据库或上传文件。D 已另行手动验收通过单会话原文件总量 100 MB 上限和最多 20 个数据表上限。
 
 技术方向暂定为 FastAPI、DuckDB 和 ECharts；对话流程可使用 LangGraph 或简单 Python 状态流程，最终选择以 PoC 和团队决策为准。
 
