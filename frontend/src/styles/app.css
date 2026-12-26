@@ -896,6 +896,85 @@ code,
   max-width: 220px;
 }
 
+.dataset-quota {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--slate-200);
+  border-radius: var(--radius-sm);
+  background: var(--slate-50);
+}
+
+.dataset-quota-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  color: var(--slate-600);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.dataset-quota-copy strong {
+  color: var(--navy-900);
+  font-weight: 600;
+}
+
+.dataset-quota-track {
+  height: 5px;
+  margin-top: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--slate-200);
+}
+
+.dataset-quota-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--blue-600);
+  transition: width 0.2s ease;
+}
+
+.dataset-quota-warning {
+  margin: 8px 0 0;
+  color: var(--amber-800);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.dataset-file-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.dataset-file-remove {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  min-height: 30px;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--red-700);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.dataset-file-remove:hover:not(:disabled) {
+  border-color: var(--red-100);
+  background: var(--red-50);
+}
+
+.dataset-file-remove:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 /* Banners & Pills */
 .banner {
   display: flex;
