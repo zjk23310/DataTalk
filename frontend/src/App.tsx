@@ -10,7 +10,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { postQuestion, uploadCsvFile } from './api/client';
-import { askHistory, attachHistoryFile, createHistory, deleteHistory, getHistory, listHistory, rerunPlan, type HistoryFile, type HistorySummary } from './api/history';
+import { askHistory, attachHistoryFile, createHistory, deleteHistory, getHistory, listHistory, removeHistoryFile, rerunPlan, type HistoryFile, type HistorySession, type HistorySummary } from './api/history';
 import type { ReportItemInput } from './api/reports';
 import { historyToChat } from './utils/history';
 import { HistoryView } from './components/HistoryView';
@@ -19,6 +19,7 @@ import { OverviewView } from './components/OverviewView';
 import { ReportView } from './components/ReportView';
 import { SqlDrawer } from './components/SqlDrawer';
 import { UploadView } from './components/UploadView';
+import { DEFAULT_SESSION_LIMITS, formatFileSize, MAX_DATA_TABLES, MAX_SESSION_BYTES, MAX_UPLOAD_MB, type SessionLimits } from './utils/fileQuota';
 import type {
   ActiveTab,
   AgentPlanStep,
@@ -44,12 +45,16 @@ function nextId(prefix: string): string {
   return `${prefix}-${Date.now()}-${seq++}`;
 }
 
-const MAX_UPLOAD_MB = 100;
-const MAX_DATA_TABLES = 20;
-
 function asHistoryFile(file: FileInfo): HistoryFile {
   const history = file as Partial<HistoryFile>;
   return { ...file, available: history.available ?? true, message: history.message ?? '' };
+}
+
+function limitsFromSession(session: Pick<HistorySession, 'max_files' | 'max_bytes'>): SessionLimits {
+  return {
+    maxFiles: session.max_files ?? MAX_DATA_TABLES,
+    maxBytes: session.max_bytes ?? MAX_SESSION_BYTES,
+  };
 }
 
 export function App() {
@@ -71,6 +76,7 @@ export function App() {
   const [sessionFiles, setSessionFiles] = useState<HistoryFile[]>([]);
   const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
   const [attachError, setAttachError] = useState<string | null>(null);
+  const [sessionLimits, setSessionLimits] = useState<SessionLimits>(DEFAULT_SESSION_LIMITS);
   const [reportDraft, setReportDraft] = useState<ReportItemInput[]>([]);
   const activeFile = sessionFiles.find(file => file.file_id === selectedFileId) ?? currentFile;
 
@@ -100,6 +106,7 @@ export function App() {
       const files = session.files ?? [session.file];
       setCurrentFile(session.file);
       setSessionFiles(files);
+      setSessionLimits(limitsFromSession(session));
       setSelectedFileId(session.file.file_id);
       const unavailable = files.find((f) => !f.available);
       setFileUnavailable(unavailable ? unavailable.message : null);
@@ -143,6 +150,7 @@ export function App() {
       setCurrentFile(null);
       setSessionFiles([]);
       setSelectedFileId(null);
+      setSessionLimits(DEFAULT_SESSION_LIMITS);
       setFileUnavailable(null);
       setAttachError(null);
       setUploadError(null);
@@ -156,6 +164,7 @@ export function App() {
     // so clear previous results and clarification state.
     setCurrentFile(fileInfo);
     setSessionFiles([asHistoryFile(fileInfo)]);
+    setSessionLimits(DEFAULT_SESSION_LIMITS);
     setSelectedFileId(fileInfo.file_id);
     setUploadError(null);
     setChatItems([]);
@@ -168,14 +177,15 @@ export function App() {
 
   const handleAttachFiles = async (files: File[], sheet?: string): Promise<boolean> => {
     if (!currentFile || busy || files.length === 0) return false;
-    if (sessionFiles.length + files.length > MAX_DATA_TABLES) {
-      setAttachError(`单个会话最多 ${MAX_DATA_TABLES} 个数据表，当前还能添加 ${Math.max(0, MAX_DATA_TABLES - sessionFiles.length)} 个。`);
+    const remainingTables = Math.max(0, sessionLimits.maxFiles - sessionFiles.length);
+    if (files.length > remainingTables) {
+      setAttachError(`单个会话最多 ${sessionLimits.maxFiles} 个数据表，当前还能添加 ${remainingTables} 个。`);
       return false;
     }
     const selectedBytes = files.reduce((total, file) => total + file.size, 0);
     const existingBytes = sessionFiles.reduce((total, file) => total + (file.size_bytes ?? 0), 0);
-    if (existingBytes + selectedBytes > MAX_UPLOAD_MB * 1024 * 1024) {
-      setAttachError('所选文件加入后会使会话累计大小超过 100 MB，请分批添加或精简文件。');
+    if (existingBytes + selectedBytes > sessionLimits.maxBytes) {
+      setAttachError(`所选文件加入后会使会话累计大小超过 ${formatFileSize(sessionLimits.maxBytes)}，请分批添加或精简文件。`);
       return false;
     }
     setBusy(true);
@@ -189,6 +199,7 @@ export function App() {
         if (!created.ok) { setAttachError(created.error.message); return false; }
         id = created.data.session_id;
         setAgentSessionId(id);
+        setSessionLimits(limitsFromSession(created.data));
         setQuestionMode('agent');
       }
       for (const file of files) {
@@ -206,12 +217,49 @@ export function App() {
         attachedAny = true;
         const nextFiles = attached.data.files ?? [...sessionFiles, asHistoryFile(uploaded.data)];
         setSessionFiles(nextFiles);
+        setSessionLimits(limitsFromSession(attached.data));
         setSelectedFileId((selected) => selected ?? nextFiles[0]?.file_id ?? null);
       }
       if (attachedAny) setRestored(true);
       void refreshHistory();
     } finally { setBusy(false); }
     return attachedAny;
+  };
+
+  const handleRemoveFile = async (fileId: string): Promise<boolean> => {
+    if (!agentSessionId || busy) return false;
+    const target = sessionFiles.find((file) => file.file_id === fileId);
+    if (!target) return false;
+    if (target.file_id === currentFile?.file_id) {
+      setAttachError('第一份主数据表不能单独移除；如需更换主文件，请删除会话后重新创建。');
+      return false;
+    }
+    setBusy(true);
+    setAttachError(null);
+    try {
+      const result = await removeHistoryFile(agentSessionId, fileId);
+      if (!result.ok) {
+        setAttachError(result.error.message);
+        return false;
+      }
+      const nextFiles = result.data.files ?? sessionFiles.filter((file) => file.file_id !== fileId);
+      const nextPrimary = result.data.file ?? currentFile ?? nextFiles[0];
+      setSessionFiles(nextFiles);
+      setSessionLimits(limitsFromSession(result.data));
+      if (nextPrimary) setCurrentFile(asHistoryFile(nextPrimary));
+      const fallbackFileId = nextPrimary?.file_id ?? nextFiles[0]?.file_id ?? null;
+      setSelectedFileId((selected) =>
+        selected === fileId || !nextFiles.some((file) => file.file_id === selected)
+          ? fallbackFileId
+          : selected,
+      );
+      const unavailable = nextFiles.find((file) => !file.available);
+      setFileUnavailable(unavailable ? unavailable.message : null);
+      void refreshHistory();
+      return true;
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleUploadFile = async (file: File, sheet?: string): Promise<boolean> => {
@@ -667,6 +715,9 @@ export function App() {
               selectedFileId={selectedFileId ?? currentFile?.file_id ?? ''}
               sessionId={agentSessionId}
               onSelectFile={setSelectedFileId}
+              onRemoveFile={handleRemoveFile}
+              maxFiles={sessionLimits.maxFiles}
+              maxBytes={sessionLimits.maxBytes}
               attachError={attachError}
               onAttachFile={handleAttachFiles}
               onModeChange={setQuestionMode}
@@ -682,6 +733,7 @@ export function App() {
                 setSqlDrawer(null);
                 setAgentSessionId(null);
                 setSessionFiles([asHistoryFile(currentFile)]);
+                setSessionLimits(DEFAULT_SESSION_LIMITS);
                 setSelectedFileId(currentFile.file_id);
                 setFileUnavailable(null);
               }}

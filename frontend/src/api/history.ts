@@ -19,6 +19,16 @@ export interface HistorySession {
   files?: HistoryFile[];
   updated_at: string;
   messages: HistoryMessage[];
+  file_count?: number;
+  total_size_bytes?: number;
+  max_files?: number;
+  max_bytes?: number;
+  files_available?: boolean;
+  files_message?: string;
+}
+export interface HistoryFileRemoval extends HistorySession {
+  removed_file_id: string;
+  file_deleted: boolean;
 }
 export type HistorySummary = Omit<HistorySession, 'messages'> & { message_count: number; last_question: string | null };
 type Result<T> = { ok: true; data: T } | { ok: false; error: ApiErrorResponse };
@@ -56,6 +66,8 @@ export const getOverview = (sessionId: string | null, fileId: string) => request
 export const getHistory = (id: string) => request<HistorySession>(`/api/sessions/${encodeURIComponent(id)}`);
 export const createHistory = (fileId: string) => request<HistorySession>('/api/sessions', 'POST', { file_id: fileId });
 export const attachHistoryFile = (id: string, fileId: string) => request<HistorySession>(`/api/sessions/${encodeURIComponent(id)}/files`, 'POST', { file_id: fileId });
+export const removeHistoryFile = (id: string, fileId: string) =>
+  request<HistoryFileRemoval>(`/api/sessions/${encodeURIComponent(id)}/files/${encodeURIComponent(fileId)}`, 'DELETE');
 export const deleteHistory = (id: string) =>
   request<{ status: string; files_deleted?: string[] }>(`/api/sessions/${encodeURIComponent(id)}`, 'DELETE');
 export async function askHistory(

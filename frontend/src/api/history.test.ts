@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { askHistory, attachHistoryFile, createHistory, deleteHistory, getHistory, listHistory } from './history';
+import { askHistory, attachHistoryFile, createHistory, deleteHistory, getHistory, listHistory, removeHistoryFile } from './history';
 
 afterEach(() => vi.unstubAllGlobals());
 describe('history API', () => {
@@ -38,6 +38,20 @@ describe('history API', () => {
     const result = await deleteHistory('s1');
     expect(result.ok).toBe(true);
     expect(fetchMock.mock.calls[0][0]).toBe('/api/sessions/s1');
+    expect(fetchMock.mock.calls[0][1].method).toBe('DELETE');
+  });
+  it('removes a secondary file from the session and returns the updated session', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      session_id: 's1',
+      files: [{ file_id: 'f1' }],
+      removed_file_id: 'f2',
+      file_deleted: true,
+    })));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await removeHistoryFile('s1', 'f2');
+    expect(result.ok && result.data.files?.map((file) => file.file_id)).toEqual(['f1']);
+    expect(result.ok && result.data.removed_file_id).toBe('f2');
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/sessions/s1/files/f2');
     expect(fetchMock.mock.calls[0][1].method).toBe('DELETE');
   });
 });

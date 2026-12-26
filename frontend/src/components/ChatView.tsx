@@ -14,6 +14,7 @@ import { fetchExcelSheets } from '../api/client';
 import type { AgentPlanStep, ChatItem, FileInfo, QuestionMode, SqlDrawerPayload } from '../types';
 import { PlanEditor } from './PlanEditor';
 import { getAgentExampleQuestions } from '../utils/agent';
+import { formatFileSize } from '../utils/fileQuota';
 import { useMediaQuery } from '../utils/useMediaQuery';
 import { ClarificationCard } from './ClarificationCard';
 import { DeepAnalysisPanel } from './DeepAnalysisPanel';
@@ -32,6 +33,9 @@ interface ChatViewProps {
   selectedFileId: string;
   sessionId: string | null;
   onSelectFile: (fileId: string) => void;
+  onRemoveFile: (fileId: string) => Promise<boolean>;
+  maxFiles: number;
+  maxBytes: number;
   attachError: string | null;
   onAttachFile: (files: File[], sheet?: string) => Promise<boolean>;
   onModeChange: (mode: QuestionMode) => void;
@@ -111,6 +115,9 @@ export function ChatView({
   selectedFileId,
   sessionId,
   onSelectFile,
+  onRemoveFile,
+  maxFiles,
+  maxBytes,
   attachError,
   onAttachFile,
   onModeChange,
@@ -132,6 +139,7 @@ export function ChatView({
   const [attachSheetsLoading, setAttachSheetsLoading] = useState(false);
   const [attachSheetsError, setAttachSheetsError] = useState<string | null>(null);
   const [attachSheetsReload, setAttachSheetsReload] = useState(0);
+  const [removingFileId, setRemovingFileId] = useState<string | null>(null);
   const pendingAttachXlsx =
     pendingAttachFiles?.find((file) => /\.xlsx$/i.test(file.name)) ?? null;
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -229,6 +237,25 @@ export function ChatView({
     attachSheetsLoading ||
     Boolean(attachSheetsError) ||
     !(attachSheets && attachSheets.length > 0);
+
+  const usedBytes = files.reduce((total, file) => total + (file.size_bytes ?? 0), 0);
+  const remainingBytes = Math.max(0, maxBytes - usedBytes);
+  const remainingTables = Math.max(0, maxFiles - files.length);
+  const countAtLimit = files.length >= maxFiles;
+  const sizeAtLimit = usedBytes >= maxBytes;
+  const usagePercent = maxBytes > 0
+    ? Math.min(100, Math.round((usedBytes / maxBytes) * 1000) / 10)
+    : 0;
+
+  const removeFile = async (fileId: string) => {
+    if (busy || removingFileId) return;
+    setRemovingFileId(fileId);
+    try {
+      await onRemoveFile(fileId);
+    } finally {
+      setRemovingFileId(null);
+    }
+  };
 
   const confirmAttachFiles = async () => {
     if (!pendingAttachFiles?.length || busy) {
@@ -361,7 +388,7 @@ export function ChatView({
             }}
           />
           <div className="dataset-attach-head">
-            <span className="section-label">当前会话数据表（{files.length} / 20）</span>
+            <span className="section-label">当前会话数据表（{files.length} / {maxFiles}）</span>
             <div className="dataset-attach-actions">
               {files.length > 1 && (
                 <button
@@ -376,39 +403,93 @@ export function ChatView({
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                disabled={busy || Boolean(fileUnavailable) || files.length >= 20}
+                disabled={busy || Boolean(fileUnavailable) || countAtLimit || sizeAtLimit}
                 onClick={() => attachInputRef.current?.click()}
               >
                 <Upload size={14} /> 添加数据表
               </button>
             </div>
           </div>
-          <div className="dataset-file-list">
-            {files.map((file) => (
-              <button
-                type="button"
-                key={file.file_id}
-                className={
-                  file.file_id === selectedFileId
-                    ? 'dataset-file-chip dataset-file-chip-active'
-                    : 'dataset-file-chip'
-                }
-                title={`选择 ${file.filename} 作为分析对象`}
-                disabled={busy || !file.available}
-                onClick={() => onSelectFile(file.file_id)}
-              >
-                <FileSpreadsheet
-                  size={14}
-                  className={file.file_id === selectedFileId ? 'icon-blue' : 'icon-muted'}
-                />
-                <span title={file.sheet ? `${file.filename} · 工作表 ${file.sheet}` : file.filename}>
-                  {file.filename}
-                  {file.sheet ? `（${file.sheet}）` : ''}
-                </span>
-                {file.file_id === selectedFileId && <span className="muted-tag">当前分析</span>}
-                {!file.available && <span className="muted-tag">不可用</span>}
-              </button>
-            ))}
+          <div className="dataset-quota" role="group" aria-label="会话容量与数据表数提示">
+            <div className="dataset-quota-copy">
+              <span>
+                会话容量 <strong>{formatFileSize(usedBytes)} / {formatFileSize(maxBytes)}</strong>
+              </span>
+              <span>剩余 {formatFileSize(remainingBytes)}</span>
+              <span>
+                数据表数 <strong>{files.length} / {maxFiles}</strong>
+              </span>
+              <span>还可添加 {remainingTables} 个</span>
+            </div>
+            <div
+              className="dataset-quota-track"
+              role="progressbar"
+              aria-label="会话容量占用比例"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={usagePercent}
+            >
+              <span style={{ width: `${usagePercent}%` }} />
+            </div>
+            {(countAtLimit || sizeAtLimit) && (
+              <p className="dataset-quota-warning" role="status">
+                {countAtLimit && sizeAtLimit
+                  ? `已达到会话上限：最多 ${maxFiles} 个数据表，容量上限 ${formatFileSize(maxBytes)}。请先移除其他数据表。`
+                  : countAtLimit
+                    ? `已达到 ${maxFiles} 个数据表上限，请先移除其他数据表后再添加。`
+                    : `会话容量已满（${formatFileSize(maxBytes)}），请先移除其他数据表释放容量后再添加。`}
+              </p>
+            )}
+          </div>
+          <div className="dataset-file-list" aria-label="多文件列表">
+            {files.map((file) => {
+              const isPrimary = file.file_id === currentFile.file_id;
+              const isSelected = file.file_id === selectedFileId;
+              const isRemoving = removingFileId === file.file_id;
+              const label = fileOptionLabel(file);
+              return (
+                <div className="dataset-file-item" key={file.file_id}>
+                  <button
+                    type="button"
+                    className={
+                      isSelected
+                        ? 'dataset-file-chip dataset-file-chip-active'
+                        : 'dataset-file-chip'
+                    }
+                    title={`选择 ${label} 作为分析对象`}
+                    disabled={busy || !file.available}
+                    onClick={() => onSelectFile(file.file_id)}
+                  >
+                    <FileSpreadsheet
+                      size={14}
+                      className={isSelected ? 'icon-blue' : 'icon-muted'}
+                    />
+                    <span title={file.sheet ? `${file.filename} · 工作表 ${file.sheet}` : file.filename}>
+                      {file.filename}
+                      {file.sheet ? `（${file.sheet}）` : ''}
+                    </span>
+                    {isPrimary && <span className="muted-tag">主数据表</span>}
+                    {isSelected && <span className="muted-tag">当前分析</span>}
+                    {!file.available && <span className="muted-tag">不可用</span>}
+                  </button>
+                  {!isPrimary && (
+                    <button
+                      type="button"
+                      className="dataset-file-remove"
+                      aria-label={`移除 ${label}`}
+                      title={`从当前会话移除 ${label}`}
+                      disabled={busy || Boolean(removingFileId)}
+                      onClick={() => void removeFile(file.file_id)}
+                    >
+                      {isRemoving
+                        ? <Loader2 size={13} className="spin" />
+                        : <Trash2 size={13} />}
+                      <span>{isRemoving ? '移除中…' : '移除'}</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
           {pendingAttachFiles && pendingAttachFiles.length > 0 && (
             <div className="dataset-attach-extra">
@@ -506,7 +587,7 @@ export function ChatView({
             </div>
           )}
           <p className="small-text">
-            点击文件名切换分析对象。每个会话最多 20 张表，合计不超过 100 MB。
+            点击文件名切换分析对象。第一份主数据表不能单独移除；移除其他数据表后会释放对应的数据表数和容量配额。
             {files.length > 1 && ' 比较多表前，请确认指标含义和单位一致。'}
           </p>
           {attachError && <div className="banner banner-danger" role="alert">{attachError}</div>}
