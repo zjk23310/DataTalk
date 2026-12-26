@@ -17,7 +17,7 @@ _ALLOWED = frozenset("""
     Extract Year Quarter Month Day Var
     AtTimeZone TimeToUnix DateDiff GenerateSeries Explode Window WindowSpec Greatest Least RegexpLike
 """.split())
-_UNITS = {"YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "DOW", "ISODOW", "DOY"}
+_UNITS = {"YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "DOW", "ISODOW", "DOY", "HOUR"}
 _TYPES = {"INT", "INTEGER", "BIGINT", "DOUBLE", "DECIMAL", "DATE", "TIMESTAMP",
           "TIMESTAMPNTZ", "VARCHAR", "TEXT", "BOOLEAN"}
 

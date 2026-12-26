@@ -10,7 +10,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { postQuestion, uploadCsvFile } from './api/client';
-import { askHistory, attachHistoryFile, createHistory, deleteHistory, getHistory, listHistory, type HistoryFile, type HistorySummary } from './api/history';
+import { askHistory, attachHistoryFile, createHistory, deleteHistory, getHistory, listHistory, rerunPlan, type HistoryFile, type HistorySummary } from './api/history';
 import type { ReportItemInput } from './api/reports';
 import { historyToChat } from './utils/history';
 import { HistoryView } from './components/HistoryView';
@@ -21,6 +21,7 @@ import { SqlDrawer } from './components/SqlDrawer';
 import { UploadView } from './components/UploadView';
 import type {
   ActiveTab,
+  AgentPlanStep,
   ApiErrorResponse,
   ChatItem,
   ConfirmedStep,
@@ -253,7 +254,7 @@ export function App() {
   );
 
   const appendApiOutcome = (
-    loadingId: string,
+    loadingId: string | null,
     originalQuestion: string,
     response: QuestionApiResponse,
     confirmedSteps: ConfirmedStep[],
@@ -323,6 +324,24 @@ export function App() {
     });
   };
 
+  const handleRerun = async (messageId: string, steps: AgentPlanStep[]) => {
+    if (!agentSessionId || !currentFile || busy || fileUnavailable) {
+      return '当前无法调整，请检查原会话和数据表。';
+    }
+    const fileId = selectedFileId ?? currentFile.file_id;
+    setBusy(true);
+    try {
+      const response = await rerunPlan(agentSessionId, messageId, fileId, steps);
+      if (response.status === 'error') return response.message;
+      const question = '调整分析条件并重新计算';
+      const id = nextId('user');
+      setChatItems(prev => [...prev, { id, kind: 'user', fileId, text: question, timestamp: nowTime() }]);
+      appendApiOutcome(null, question, response, [], 1, 'agent', fileId, id);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSendQuestion = async (question: string) => {
     if (!currentFile || busy || fileUnavailable) {
       return;
@@ -368,10 +387,7 @@ export function App() {
           sessionId = created.data.session_id;
           setAgentSessionId(sessionId);
         }
-        response = await askHistory(sessionId, {
-          question: trimmed,
-          file_id: targetFileId,
-        });
+        response = await askHistory(sessionId, { question: trimmed, file_id: targetFileId });
       } else {
         response = await postQuestion({ file_id: currentFile.file_id, question: trimmed });
       }
@@ -655,6 +671,7 @@ export function App() {
               onAttachFile={handleAttachFiles}
               onModeChange={setQuestionMode}
               onSendQuestion={(q) => void handleSendQuestion(q)}
+              onRerun={handleRerun}
               onConfirmClarification={(itemId, cId, key, label) =>
                 void handleConfirmClarification(itemId, cId, key, label)
               }

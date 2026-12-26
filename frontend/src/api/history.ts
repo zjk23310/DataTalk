@@ -1,4 +1,4 @@
-import type { ApiErrorResponse, FileInfo, Overview, QuestionApiResponse, QuerySuccessResponse } from '../types';
+import type { AgentPlanStep, ApiErrorResponse, FileInfo, Overview, QuestionApiResponse, QuerySuccessResponse } from '../types';
 
 export interface HistoryFile extends FileInfo { available: boolean; message: string }
 export interface HistoryMessage {
@@ -42,6 +42,13 @@ async function request<T>(path: string, method = 'GET', body?: object): Promise<
 }
 
 export const listHistory = () => request<{ sessions: HistorySummary[] }>('/api/sessions');
+export async function rerunPlan(session: string, message: string, file: string, steps: AgentPlanStep[]) {
+  const result = await request<QuestionApiResponse>(
+    `/api/sessions/${encodeURIComponent(session)}/messages/${encodeURIComponent(message)}/rerun`,
+    'POST', { file_id: file, steps },
+  );
+  return result.ok ? result.data : result.error;
+}
 export const getOverview = (sessionId: string | null, fileId: string) => request<Overview>(
   sessionId ? `/api/sessions/${encodeURIComponent(sessionId)}/analysis/overview` : '/api/files/overview',
   'POST', { file_id: fileId },

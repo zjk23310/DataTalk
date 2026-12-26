@@ -10,7 +10,7 @@ timezone, cross-day, overlap and output-unit settings.
 import math
 import re
 
-from .agent_planner import validate_plan
+from .agent_planner import ARITHMETIC, SUMMARY_TOOLS, summary_labels, validate_plan
 from .data_service import execute_query, get_schema
 from .errors import DataError
 from .sql_generator import GenerationError
@@ -157,12 +157,15 @@ def _detail_grain_note(file_id, question, schema, filters, fields) -> str | None
 
 def _split_steps(plan: dict):
     filters, duration, select_fields, aggregate, sort, limit = [], None, None, None, None, None
+    derived = None
     for step in plan["steps"]:
         tool, args = step["tool"], step["arguments"]
         if tool == "filter":
             filters.append(args)
         elif tool == "calculate_duration":
             duration = args
+        elif tool == "derive":
+            derived = args
         elif tool == "select":
             select_fields = args["fields"]
         elif tool == "aggregate":
@@ -176,12 +179,12 @@ def _split_steps(plan: dict):
                 "NOT_SUPPORTED",
                 "当前执行器仅支持 filter、calculate_duration、select、aggregate、sort、limit 工具组合。",
             )
-    return filters, duration, select_fields, aggregate, sort, limit
+    return filters, duration, derived, select_fields, aggregate, sort, limit
 
 
-def _detail_sql(filters, fields, sort, limit) -> str:
+def _detail_sql(filters, fields, sort, limit, source='"sales"') -> str:
     sql = (
-        "SELECT " + ", ".join(_identifier(name) for name in fields) + ' FROM "sales"'
+        "SELECT " + ", ".join(_identifier(name) for name in fields) + " FROM " + source
         + _where_sql(_filter_clauses(filters))
     )
     sql += _order_sql(sort, fields, default_order=bool(limit))
@@ -190,22 +193,87 @@ def _detail_sql(filters, fields, sort, limit) -> str:
     return sql
 
 
-def _aggregate_sql(filters, aggregate, sort, limit, units=None) -> str:
-    clauses = _filter_clauses(filters)
-    groups = aggregate["group_by"]
-    selected = [_identifier(name) for name in groups]
+def _metric_sql(aggregate) -> str:
     measure = _identifier(aggregate["measure"])
     operation = aggregate["operation"]
     if operation == "distinct_count":
-        expression = f"COUNT(DISTINCT {measure})"
+        return f"COUNT(DISTINCT {measure})"
+    return f"{operation.upper()}({measure})"
+
+
+def _arithmetic_sql(args, schema):
+    left, right = _identifier(args["left"]), _identifier(args["right"])
+    types = {c.name: c.type.upper() for c in schema.columns}
+    if types[args["left"]] == types[args["right"]] == "INTEGER":
+        left = f"CAST({left} AS BIGINT)"
+    if args["operator"] == "divide":
+        right = f"NULLIF({right}, 0)"
+    return f'{left} {ARITHMETIC[args["operator"]]} {right}'
+
+
+def _date_sql(op, timestamp):
+    if op == "month":
+        return f"STRFTIME({timestamp}, '%Y-%m')"
+    if op == "weekday_type":
+        return f"CASE WHEN EXTRACT(ISODOW FROM {timestamp}) <= 5 THEN '周一至周五' ELSE '周末' END"
+    part = {"year": "YEAR", "weekday": "ISODOW", "hour": "HOUR"}[op]
+    return f"EXTRACT({part} FROM {timestamp})"
+
+
+def _derived_source(file_id, args, schema, filters):
+    where = _where_sql(_filter_clauses(filters))
+    if "field" in args:
+        field = args["field"]
+        dtype = next(c.type.upper() for c in schema.columns if c.name == field)
+        ts = _local_timestamp(field, dtype in ("VARCHAR", "STRING"))
+        invalid = f"({ts}) IS NULL"
+        if args["operator"] == "hour" and dtype != "TIMESTAMP":
+            invalid += f" OR NOT REGEXP_MATCHES({_identifier(field)}, '[Tt ][0-9]{{2}}:')"
+        check = f'SELECT COUNT(*) FILTER (WHERE {invalid}) FROM "sales"{where}'
+        count = execute_query(file_id, check)["rows"][0][0]
+        if count:
+            raise DataError("NOT_ANALYZABLE", f"有 {count} 条日期为空、格式无效或缺少必要时间。请使用不含时区的本地日期时间。")
+        expression = _date_sql(args["operator"], ts)
     else:
-        expression = f"{operation.upper()}({measure})"
+        expression = _arithmetic_sql(args, schema)
+    return f'(SELECT *, {expression} AS {_identifier(args["name"])} FROM "sales"{where}) AS derived'
+
+
+def _execute_summary(file_id, checked, confirmed, schema):
+    step = checked["steps"][-1]
+    tool, args = step["tool"], step["arguments"]
+    if confirmed != {tool: "confirm"}:
+        raise DataError("INVALID_ARGUMENT", "请先确认汇总字段和统计范围。")
+    filters = [s["arguments"] for s in checked["steps"][:-1]]
+    groups = [_identifier(name) for name in args.get("group_by", [])]
+    labels = summary_labels(step)
+    if tool == "sum_product":
+        product = _arithmetic_sql({**args, "operator": "multiply"}, schema)
+        expressions = [f"SUM({product})"]
+        note = "逐行相乘后求和，跳过任一字段为空的行，零和负数照计。"
+    else:
+        expressions = [_metric_sql(metric) for metric in args["metrics"]]
+        note = "各指标按原始单位独立统计，分别忽略本列空值。"
+    selected = groups + [f"{expr} AS {_identifier(label)}" for expr, label in zip(expressions, labels)]
+    sql = "SELECT " + ", ".join(selected) + ' FROM "sales"' + _where_sql(_filter_clauses(filters))
+    if groups:
+        sql += " GROUP BY " + ", ".join(groups)
+    result = execute_query(file_id, sql)
+    result["message"] = _append_note(result["message"], note)
+    return result
+
+
+def _aggregate_sql(filters, aggregate, sort, limit, units=None, source='"sales"') -> str:
+    clauses = _filter_clauses(filters)
+    groups = aggregate["group_by"]
+    selected = [_identifier(name) for name in groups]
+    expression = _metric_sql(aggregate)
     if units:
         factor_in = _EXISTING_UNIT_SECONDS[units["input_unit"]]
         factor_out = _EXISTING_UNIT_SECONDS[units["output_unit"]]
         expression = f"({expression} * {factor_in}.0 / {factor_out}.0)"
     selected.append(f'{expression} AS "value"')
-    sql = "SELECT " + ", ".join(selected) + ' FROM "sales"'
+    sql = "SELECT " + ", ".join(selected) + " FROM " + source
     if clauses:
         sql += " WHERE " + " AND ".join(clauses)
     if groups:
@@ -291,7 +359,7 @@ def _skipped_message(offset: int, invalid: int, negative: int) -> str:
     return "已跳过 " + "、".join(parts) + "。"
 
 
-def _build_duration_sql(filters, duration, aggregate, sort, limit, schema, confirmed):
+def _build_duration_sql(filters, duration, aggregate, sort, limit, schema, confirmed, derived=None):
     names = _internal_names(schema)
     q = _identifier
     start_col, end_col = duration["start"], duration["end"]
@@ -366,6 +434,10 @@ def _build_duration_sql(filters, duration, aggregate, sort, limit, schema, confi
         )
 
     base_cte = "intervals"
+    if derived:
+        expression = _date_sql(derived["operator"], q("duration_date"))
+        ctes.append(f'calendar AS (SELECT *, {expression} AS {q(derived["name"])} FROM intervals)')
+        base_cte = "calendar"
     if confirmed["overlap"] == "union":
         group_sql = ", ".join(q(name) for name in group_cols)
         partition = f"PARTITION BY {group_sql} " if group_sql else ""
@@ -373,7 +445,7 @@ def _build_duration_sql(filters, duration, aggregate, sort, limit, schema, confi
             "ordered AS (SELECT *, "
             f"MAX({seg_end_abs}) OVER ({partition}ORDER BY {seg_start_abs}, {seg_end_abs} "
             f"ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS {q(names['prev_end'])} "
-            "FROM intervals)"
+            f"FROM {base_cte})"
         )
         ctes.append(
             "marked AS (SELECT *, "
@@ -461,12 +533,21 @@ def execute_plan(file_id: str, plan: dict, *, question: str | None = None) -> di
     except GenerationError as exc:
         raise DataError("INVALID_ARGUMENT", str(exc)) from None
 
-    filters, duration, select_fields, aggregate, sort, limit = _split_steps(checked)
+    if checked["steps"][-1]["tool"] in SUMMARY_TOOLS:
+        return _execute_summary(file_id, checked, confirmed, schema)
+    filters, duration, derived, select_fields, aggregate, sort, limit = _split_steps(checked)
+    source = '"sales"'
+    if derived:
+        confirmed = dict(confirmed or {})
+        if confirmed.pop("derive", None) != "confirm":
+            raise DataError("INVALID_ARGUMENT", "请先确认临时字段的计算口径。")
+        if duration is None:
+            source = _derived_source(file_id, derived, schema, filters)
     if select_fields is not None:
         if duration is not None or aggregate is not None:
             raise DataError("INVALID_ARGUMENT", "明细查询不能与聚合或计算时长步骤组合。")
         grain_note = _detail_grain_note(file_id, question, schema, filters, select_fields)
-        result = execute_query(file_id, _detail_sql(filters, select_fields, sort, limit))
+        result = execute_query(file_id, _detail_sql([] if derived else filters, select_fields, sort, limit, source))
         note = _limit_note(sort, select_fields, limit)
         notes = " ".join(item for item in (grain_note, note) if item)
         if notes:
@@ -487,7 +568,7 @@ def execute_plan(file_id: str, plan: dict, *, question: str | None = None) -> di
             ):
                 raise DataError("INVALID_ARGUMENT", "已有时长列需要确认原始单位和输出单位。")
             units = confirmed
-        result = execute_query(file_id, _aggregate_sql(filters, aggregate, sort, limit, units))
+        result = execute_query(file_id, _aggregate_sql([] if derived else filters, aggregate, sort, limit, units, source))
         if units:
             result["unit"] = units["output_unit"]
         note = _limit_note(sort, aggregate["group_by"], limit)
@@ -502,7 +583,7 @@ def execute_plan(file_id: str, plan: dict, *, question: str | None = None) -> di
         raise DataError("NOT_SUPPORTED", "暂不支持按 duration_seconds 分组。")
 
     sql, diagnostics_sql = _build_duration_sql(
-        filters, duration, aggregate, sort, limit, schema, confirmed,
+        filters, duration, aggregate, sort, limit, schema, confirmed, derived,
     )
     result = execute_query(file_id, sql)
     diagnostics = execute_query(file_id, diagnostics_sql)

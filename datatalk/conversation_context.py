@@ -143,6 +143,12 @@ def _history_fields(context: dict) -> set[str]:
         args = step.get("arguments") or {}
         if step.get("tool") == "filter" and isinstance(args.get("field"), str):
             fields.add(args["field"])
+        if step.get("tool") == "derive" and "field" in args:
+            fields.add(args["field"])
+        elif step.get("tool") in ("sum_product", "derive"):
+            fields.update((args["left"], args["right"]))
+        if step.get("tool") == "multi_aggregate":
+            fields.update(m["measure"] for m in args["metrics"])
         if step.get("tool") == "calculate_duration":
             for key in ("start", "end"):
                 if isinstance(args.get(key), str):
@@ -343,7 +349,7 @@ def resolve_result_reference(context: dict, result: dict, request: dict) -> dict
     plan = context.get("plan") or {}
     aggregate = next(
         (step.get("arguments") or {} for step in plan.get("steps", [])
-         if isinstance(step, dict) and step.get("tool") == "aggregate"),
+         if isinstance(step, dict) and step.get("tool") in ("aggregate", "sum_product")),
         None,
     )
     if context.get("analysis_action") == "drilldown":
@@ -498,7 +504,7 @@ def apply_explicit_plan_changes(plan: dict, question: str) -> dict:
 
     if re.search(r"(?:不要|不用|不需要|取消|去掉|移除|不做)(?:再)?分组|分组(?:取消|去掉|移除)|不分组", question):
         for step in steps:
-            if step.get("tool") == "aggregate" and (step.get("arguments") or {}).get("group_by"):
+            if step.get("tool") in ("aggregate", "sum_product") and (step.get("arguments") or {}).get("group_by"):
                 step["arguments"]["group_by"] = []
                 changed = True
         # With no grouping, only the aggregate value column remains sortable.
@@ -569,7 +575,19 @@ def compatible_with_schema(context: dict, schema) -> bool:
         elif tool == "calculate_duration":
             if args.get("start") not in types or args.get("end") not in types:
                 return False
+            types.update(duration_seconds="DECIMAL", duration_date="DATE")
             produced.update(("duration_seconds", "duration_date"))
+        elif tool == "derive":
+            inputs = ("field",) if "field" in args else ("left", "right")
+            if any(args.get(key) not in types for key in inputs):
+                return False
+            types[args["name"]] = "DERIVED"  # validate_plan checks the concrete type.
+        elif tool == "sum_product":
+            if any(c not in types for c in [args.get("left"), args.get("right"), *args.get("group_by", [])]):
+                return False
+        elif tool == "multi_aggregate":
+            if any(m.get("measure") not in types for m in args.get("metrics", [])):
+                return False
         elif tool == "aggregate":
             if args.get("measure") not in types or any(name not in types for name in args.get("group_by", [])):
                 return False
@@ -658,7 +676,9 @@ def build_context(
         column.name for column in schema.columns if column.type.upper() in ("DATE", "TIMESTAMP")
     }
     time_filters = [item for item in filters if item.get("field") in date_fields]
-    group_by = list(aggregate.get("group_by", [])) if isinstance(aggregate, dict) else []
+    summary = next((s for s in steps if s.get("tool") in ("sum_product", "multi_aggregate")), None)
+    grouping = summary["arguments"] if summary else aggregate or {}
+    group_by = list(grouping.get("group_by", []))
     time_granularity = None
     if "duration_date" in group_by:
         time_granularity = "day"
@@ -679,7 +699,7 @@ def build_context(
         "file_id": file_id,
         "filename": filename,
         "sheet": sheet,
-        "intent": "aggregate" if isinstance(aggregate, dict) else "detail",
+        "intent": "aggregate" if aggregate or summary else "detail",
         "plan": {"status": "ready", "steps": [
             {"tool": step.get("tool"), "arguments": dict(step.get("arguments") or {})}
             for step in steps

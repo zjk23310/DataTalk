@@ -9,7 +9,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 
 from .agent_executor import execute_plan
-from .agent_planner import PlanValidationError, plan_analysis, validate_plan
+from .agent_planner import MAX_STEPS, SUMMARY_TOOLS, PlanValidationError, plan_analysis, validate_plan
 from .analysis_api import check_result_size
 from .analysis_dialog import ChoiceRequired, action_for, analysis_context, answer_analysis
 from .config import load_config
@@ -57,6 +57,10 @@ class SessionQuestionRequest(BaseModel):
 class SessionFileRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     file_id: str = Field(min_length=1, max_length=128)
+
+
+class PlanEditRequest(SessionFileRequest):
+    steps: list[dict] = Field(min_length=1, max_length=MAX_STEPS)
 
 
 def _now() -> datetime:
@@ -277,6 +281,9 @@ def _ambiguous_same_name_file(question: str, files: list[dict]) -> bool:
 
 def _apply_explicit_changes(plan: dict, question: str, schema) -> dict:
     if not isinstance(plan, dict) or plan.get("status") != "ready":
+        return plan
+    if plan.get("confirmed", {}).keys() & (SUMMARY_TOOLS | {"derive"}):
+        # Never rewrite the scope after the user has approved the displayed plan.
         return plan
     changed = apply_explicit_plan_changes(plan, question)
     if changed is plan or changed == plan:
@@ -833,11 +840,13 @@ def _ask_followup(session_id: str, session: dict, request: SessionQuestionReques
         )
         if isinstance(used_context, dict) and isinstance(result_reference, dict):
             used_context = {**used_context, "result_reference": result_reference}
+        if saved_context.get("relation") == "edit":
+            used_context = _edit_scope(pending_plan)
         result = _planner(
             message["question"], schema, confirmed=answers, pending_plan=pending_plan,
             context=used_context,
         )
-        if parent_context is not None:
+        if parent_context is not None and saved_context.get("relation") != "edit":
             result = _apply_explicit_changes(result, message["question"], schema)
         return _process_plan_result(
             session_id, message["message_id"], file_id, result, answers, store,
@@ -915,6 +924,56 @@ def delete_session(session_id: str) -> dict:
     if result is None:
         raise DataError("INVALID_ARGUMENT", "历史会话不存在或已删除。", 404)
     return {"status": "success", **result}
+
+
+def _edit_scope(plan):
+    # Explicit form values are supplied by the user, never by a model.
+    return {"filters": [s["arguments"] for s in plan["steps"] if s["tool"] == "filter"]}
+
+
+def _edit_shape(plan):
+    return [s["tool"] for s in plan["steps"] if s["tool"] not in ("filter", "sort", "limit")]
+
+
+@router.post("/api/sessions/{session_id}/messages/{source_id}/rerun")
+def rerun_plan(session_id: str, source_id: str, request: PlanEditRequest) -> dict:
+    """Apply edits to an immutable single-table result and append a new message."""
+    with _question_lock:
+        store = get_store()
+        session = store.get_session_file(session_id)
+        source = store.get_message_result(session_id, source_id)
+        if not session or not source:
+            raise DataError("INVALID_ARGUMENT", "原分析不存在，请刷新会话。", 404)
+        parent = source.get("context") or {}
+        if parent.get("file_id") != request.file_id or not source.get("plan"):
+            raise DataError("INVALID_ARGUMENT", "请在原数据表中调整单表 Agent 结果。", 409)
+        _ensure_session_files(session, store, [request.file_id])
+        file_id, record = _load_and_activate(session, store, request.file_id)
+        schema = get_schema(file_id)
+        question = "调整分析条件并重新计算"
+        try:
+            plan = validate_plan({"status": "ready", "steps": request.steps}, schema)
+            if _edit_shape(plan) != _edit_shape(source["plan"]):
+                raise PlanValidationError("请保留原分析的计算类型。更换分析类型时请重新提问。")
+            previous = next((s["arguments"] for s in source["plan"]["steps"] if s["tool"] == "aggregate"), None)
+            for step in plan["steps"]:
+                args = step["arguments"]
+                if step["tool"] == "aggregate" and previous and args["measure"] == previous["measure"]:
+                    args["measure_kind"] = previous["measure_kind"]
+            result = _planner(question, schema, pending_plan=plan, context=_edit_scope(plan))
+        except PlanValidationError as exc:
+            raise DataError("INVALID_ARGUMENT", str(exc)) from None
+        message_id = store.add_message(session_id, question)
+        wrapper = _question_context("edit", parent, "full", source_id, file_id, file_id)
+        store.set_message_context_used(message_id, session_id, file_id=file_id, question_context=wrapper)
+        try:
+            return _process_plan_result(
+                session_id, message_id, file_id, result, {}, store,
+                question=question, schema=schema, file_record=record,
+                context_meta=wrapper, question_context=wrapper,
+            )
+        except Exception as exc:
+            return _handle_flow_exception(exc, message_id=message_id, session_id=session_id, answers={}, store=store)
 
 
 @router.post("/api/sessions/{session_id}/questions")

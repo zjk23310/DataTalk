@@ -104,7 +104,20 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 
 ## Agent 提问（最小后端联通，已实现）
 
-`POST /api/agent/questions` 将计划器、服务端澄清状态和工具执行器串联起来，返回实际查询结果。旧的 `POST /api/questions` 保持不变。常规计划支持单表明细 `select`（1–20 个字段）和聚合，工具包括 `filter`、`select`、`calculate_duration`、`aggregate`、`sort`、`limit`；`aggregate` 支持 `sum/avg/count/max/min/distinct_count`。计划必须且只能包含 `select`（明细）或 `aggregate`（聚合）之一，不能同时包含；该接口的澄清状态仍在单进程内存中。独立月度预测接口和 Agent 预测确认流程已移除；当前没有面向用户的预测入口。SQLite 历史会话使用 `/api/sessions`。预测与回测计算核心保留为内部模块，尚未接入网页或历史。
+`POST /api/agent/questions` 和 `POST /api/sessions/{session_id}/questions` 均支持单表工具分析。计划可包含筛选，选择 `select`、`aggregate`、`sum_product` 或 `multi_aggregate` 中的一种输出。明细和普通聚合还可排序和限制行数。详见[规划器](agent-planner.md)。临时接口在单进程内保存澄清状态，历史会话由 SQLite 保存。经典 `POST /api/questions` 保持原有行为。预测与回测只保留内部计算核心。
+
+### 乘积合计与多指标汇总
+
+单表 Agent 成功结果可用 `POST /api/sessions/{session_id}/messages/{source_id}/rerun` 调整。原消息 ID 标识不可变的计划版本。请求体只接受 `file_id` 和修改后的 `steps` 数组，沿用[计划结构](agent-planner.md)。可更换字段、计算参数、筛选、分组、排序和数量，保留原有核心工具类型。服务端复核会话、原文件和计划，不接收 SQL、已确认参数或客户端指定的结果。重新计算不调用模型，涉及公式、单位或时间等口径时重新确认，续答沿用当前会话 questions 接口，发送 clarification_id 与 choice。新消息的 context.referenced_message_id 指向原消息，原结果不变。
+
+用户提问后，服务端返回 `clarification_required`，`id` 为工具名。确认卡展示本次的公式或指标列表、筛选范围和空值规则。用最新 `clarification_id` 和 `choice` 继续，临时接口还需原 `file_id` 和 `session_id`。选择 `confirm` 执行，选择 `cancel` 结束并返回 `OUT_OF_SCOPE`。客户端不提交工具计划。
+
+| 用户问题 | 服务端计划的最后一步 | 结果 |
+| --- | --- | --- |
+| 所有订单的总销售额是多少？ | `{"tool":"sum_product","arguments":{"left":"Quantity","right":"UnitPrice","group_by":[]}}` | 返回 `Quantity × UnitPrice 合计`。保留负数，不额外排除取消或退货记录。按国家分组时可用 `["Country"]` 作为 `group_by` |
+| 一共有多少个不同国家、客户和商品？ | `{"tool":"multi_aggregate","arguments":{"metrics":[{"measure":"Country","operation":"distinct_count"},{"measure":"CustomerID","operation":"distinct_count"},{"measure":"StockCode","operation":"distinct_count"}]}}` | 一行三列，分别按国家、客户编号、商品编码去重。空客户编号不计。如果需要按名称去重，请取消后指定 `Description` |
+
+两个工具只接受前置 `filter`，总步数上限仍为 5。返回的 `columns` 使用各自的指标名称，`rows`、`sql`、`plan` 与 `clarifications` 沿用现有结构。
 
 ### 首次提问
 
@@ -175,7 +188,7 @@ schema = get_schema(file_id)  # datatalk.sql_generator.TableSchema
 - `columns`/`rows`/`source`/`sql`/`message` 来自执行器；执行前再次校验文件、计划和参数，并复用只读 DuckDB 安全与资源限制。
 - 已有时长列求和/均值/最大值/最小值成功时，`unit` 为结果输出单位（`seconds` / `minutes` / `hours`）；`clarifications` 包含 `input_unit` 和 `output_unit`。`count` 统计非空记录数，`distinct_count` 统计非空且去重后的值数，均不做时长单位换算。
 - `clarifications` 为服务端累计确认结果；`plan` 为最终验证后的计划。客户端不能提供或覆盖这些值。
-- 明细查询的 `columns`/`rows` 是 `select` 所选字段；聚合查询输出分组列和 `value`。带 `limit` 的结果在 `message` 中说明空值置后、并列排序字段以及仅返回前 N 行；按天 Top N 的明细若日期不唯一或存在空日期，会返回 `NOT_ANALYZABLE` 的具体限制提示，不会把记录数当作天数。
+- 明细查询的 `columns`/`rows` 是 `select` 所选字段；普通 `aggregate` 查询输出分组列和 `value`。带 `limit` 的结果在 `message` 中说明空值置后、并列排序字段以及仅返回前 N 行；按天 Top N 的明细若日期不唯一或存在空日期，会返回 `NOT_ANALYZABLE` 的具体限制提示，不会把记录数当作天数。
 - 问题询问“人数/多少种/去重”时，若计划没有使用 `distinct_count`，规划器返回 `NOT_ANALYZABLE` 的具体说明；字段是否确实是唯一标识仍由模型根据真实列名选择，后端不能自动证明字段语义。
 - 时间差及异常时间文本的处理见 [执行器接口](agent-executor.md)。
 
